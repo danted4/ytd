@@ -199,6 +199,12 @@ impl DownloadRequest {
             args.push("--download-sections".into());
             args.push(sections.into());
             args.push("--force-keyframes-at-cuts".into());
+            // A trim streams both inputs through ffmpeg while it re-encodes,
+            // which can take minutes: YouTube may reset the slowly read audio
+            // connection, and without reconnecting ffmpeg ends the audio
+            // there and exits 0 (audio short by tens of seconds).
+            args.push("--downloader-args".into());
+            args.push(trim_reconnect(tools).into());
         }
         // `-o` must stay relative: an absolute template makes yt-dlp ignore
         // both paths and write the partial files next to the final one.
@@ -216,6 +222,26 @@ impl DownloadRequest {
 
 /// Folder (inside the download folder) that holds each job's partial files.
 pub const PARTS_DIR: &str = ".ytd-parts";
+
+/// ffmpeg input options for a trimmed download (yt-dlp's `ffmpeg_i`, put
+/// before each `-i`): resume a dropped connection where it stopped.
+/// `-reconnect_on_network_error` (ffmpeg 4.4+) also retries a reconnect
+/// that fails to connect; it is only passed to ytd's own ffmpeg, since an
+/// older one exits on an option it does not know.
+pub const TRIM_RECONNECT: &str =
+    "ffmpeg_i:-reconnect 1 -reconnect_on_network_error 1 -reconnect_delay_max 5";
+
+/// [`TRIM_RECONNECT`] for an ffmpeg that is not ytd's own (any version
+/// since 3.0 has these).
+pub const TRIM_RECONNECT_BASIC: &str = "ffmpeg_i:-reconnect 1 -reconnect_delay_max 5";
+
+fn trim_reconnect(tools: &ToolPaths) -> &'static str {
+    if tools.ffmpeg.starts_with(crate::config::tools_dir()) {
+        TRIM_RECONNECT
+    } else {
+        TRIM_RECONNECT_BASIC
+    }
+}
 
 /// YouTube's own hosts. The sign-in cookies are only passed for these.
 pub fn is_youtube_url(url: &str) -> bool {
@@ -408,6 +434,12 @@ mod tests {
         let joined = strings(&req.ytdlp_args(&tools())).join(" ");
         assert!(joined.contains("-x --audio-format mp3"));
         assert!(joined.contains("--download-sections *3-10 --force-keyframes-at-cuts"));
+        // An ffmpeg that is not ytd's own gets the options every version has.
+        assert!(joined.contains(&format!("--downloader-args {TRIM_RECONNECT_BASIC}")));
+        let mut own = tools();
+        own.ffmpeg = crate::config::tools_dir().join("ffmpeg");
+        let joined = strings(&req.ytdlp_args(&own)).join(" ");
+        assert!(joined.contains(&format!("--downloader-args {TRIM_RECONNECT}")));
         assert!(
             joined.contains("--print before_dl:[ytd-start] %(format_id)s"),
             "trims need the start marker"

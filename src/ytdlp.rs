@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 use crate::progress::{
-    DownloadPaused, DownloadStopped, ProgressHandle, CONVERTING, DOWNLOADING, MERGING,
+    DownloadPaused, DownloadStopped, ProgressHandle, CONVERTING, DOWNLOADING, MERGING, STARTING,
 };
 use crate::request::{common_args, is_youtube_url, DownloadKind, DownloadRequest};
 use crate::tools::ToolPaths;
@@ -446,10 +446,206 @@ impl Totals {
     }
 }
 
-/// Run one download. Returns the final file. Pause and stop kill yt-dlp
+/// How much shorter than the video a trimmed file's audio may be before it
+/// counts as cut off (encoders pad the two streams by a few frames).
+const SHORT_AUDIO_SLACK: f64 = 1.0;
+
+/// Run one download and return the final file. Pause and stop kill yt-dlp
 /// and come back as [`DownloadPaused`] / [`DownloadStopped`]; a later run
 /// with the same request continues from yt-dlp's `.part` files.
+///
+/// A trim is always checked, also when yt-dlp found the file already there:
+/// when its audio ends well before its video, the audio connection may have
+/// dropped while ffmpeg re-encoded (ffmpeg still exits 0). The file is
+/// renamed "<name> (short audio).<ext>" and downloaded once more. A new
+/// file whose audio is as long as the marked one's means the video's own
+/// audio track is shorter: it is kept and the marked one removed. Still
+/// short by a different amount: the job fails, keeping the longer file
+/// under the marked name. A known-short file never stays under the final
+/// name, so a retry after a failure, or a resume after a pause, always
+/// downloads or checks again.
 pub async fn download(
+    tools: &ToolPaths,
+    request: &DownloadRequest,
+    progress: &ProgressHandle,
+) -> Result<PathBuf> {
+    for attempt in 0..2 {
+        if attempt > 0 {
+            progress.set_status(STARTING);
+            progress.set_position(0);
+            progress.set_length(0);
+        }
+        let file = download_once(tools, request, progress).await?;
+        if !request.trim().is_set() {
+            return Ok(file);
+        }
+        let marked = short_audio_name(&file);
+        let Some(now) = controlled(progress, audio_shortfall(tools, &file)).await? else {
+            let _ = std::fs::remove_file(&marked);
+            return Ok(file);
+        };
+        if !marked.exists() {
+            // First short result: keep it aside (marked) and fetch again.
+            std::fs::rename(&file, &marked)
+                .with_context(|| format!("failed to rename {}", file.display()))?;
+            continue;
+        }
+        // An earlier try of this job was short too (this run, or one before
+        // a pause or a failure): compare the two.
+        let earlier = controlled(progress, audio_shortfall(tools, &marked)).await?;
+        let same = earlier.is_some_and(|e| (e.audio - now.audio).abs() <= SHORT_AUDIO_SLACK);
+        if same {
+            let _ = std::fs::remove_file(&marked);
+            return Ok(file);
+        }
+        if earlier.is_some_and(|e| e.audio >= now.audio) {
+            let _ = std::fs::remove_file(&file);
+        } else {
+            std::fs::rename(&file, &marked)
+                .with_context(|| format!("failed to rename {}", file.display()))?;
+        }
+        bail!(
+            "the trimmed file's audio stops {:.0} s before its video, at a different point on each try: the connection to YouTube likely dropped while ffmpeg re-encoded. The longer file was kept as {}. Try again, or trim a shorter part.",
+            now.gap(),
+            marked.display()
+        );
+    }
+    bail!("the trimmed file's audio stopped early twice; try again")
+}
+
+/// Where a trim whose audio came out short is kept: "<name> (short
+/// audio).<ext>" beside it.
+fn short_audio_name(file: &Path) -> PathBuf {
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = match file.extension() {
+        Some(ext) => format!("{stem} (short audio).{}", ext.to_string_lossy()),
+        None => format!("{stem} (short audio)"),
+    };
+    file.with_file_name(name)
+}
+
+/// Run `work`, but give up when the job is paused or stopped meanwhile.
+async fn controlled<T>(
+    progress: &ProgressHandle,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T> {
+    tokio::pin!(work);
+    let mut ticker = tokio::time::interval(Duration::from_millis(150));
+    loop {
+        tokio::select! {
+            value = &mut work => return Ok(value),
+            _ = ticker.tick() => progress.check_control()?,
+        }
+    }
+}
+
+/// A trimmed file whose audio ends before its video.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shortfall {
+    video: f64,
+    audio: f64,
+}
+
+impl Shortfall {
+    fn gap(&self) -> f64 {
+        self.video - self.audio
+    }
+}
+
+/// The lengths of `file`'s video and audio when the audio ends more than
+/// [`SHORT_AUDIO_SLACK`] before the video. `None` when it is fine, the file
+/// has no audio or no video, or ffprobe can't tell (a check that can't run
+/// never fails a download).
+async fn audio_shortfall(tools: &ToolPaths, file: &Path) -> Option<Shortfall> {
+    let ffprobe = tools
+        .ffmpeg_dir()
+        .join(crate::tools::exe_for(std::env::consts::OS, "ffprobe"));
+    let mut cmd = Command::new(&ffprobe);
+    cmd.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=codec_type,duration:stream_tags=DURATION",
+        "-of",
+        "json",
+    ])
+    .arg(file)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = tokio::time::timeout(Duration::from_secs(60), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    shortfall(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// [`audio_shortfall`] on ffprobe's JSON. mp4 has a per-stream `duration`;
+/// mkv and webm only a `DURATION` tag ("00:14:30.000000000").
+fn shortfall(probe: &str) -> Option<Shortfall> {
+    #[derive(Deserialize)]
+    struct Probe {
+        #[serde(default)]
+        streams: Vec<Stream>,
+    }
+    #[derive(Deserialize)]
+    struct Stream {
+        codec_type: Option<String>,
+        duration: Option<String>,
+        #[serde(default)]
+        tags: BTreeMap<String, String>,
+    }
+    let probe: Probe = serde_json::from_str(probe).ok()?;
+    let longest = |kind: &str| {
+        probe
+            .streams
+            .iter()
+            .filter(|stream| stream.codec_type.as_deref() == Some(kind))
+            .filter_map(|stream| {
+                let tag = stream
+                    .tags
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case("duration"))
+                    .and_then(|(_, value)| clock_seconds(value));
+                stream
+                    .duration
+                    .as_deref()
+                    .and_then(|d| d.parse::<f64>().ok())
+                    .or(tag)
+            })
+            .fold(None, |best: Option<f64>, d| {
+                Some(best.map_or(d, |b| b.max(d)))
+            })
+    };
+    let found = Shortfall {
+        video: longest("video")?,
+        audio: longest("audio")?,
+    };
+    (found.gap() > SHORT_AUDIO_SLACK).then_some(found)
+}
+
+/// "00:14:30.000000000" (h:mm:ss.frac) in seconds.
+fn clock_seconds(value: &str) -> Option<f64> {
+    let mut seconds = 0.0;
+    for part in value.trim().split(':') {
+        seconds = seconds * 60.0 + part.parse::<f64>().ok()?;
+    }
+    seconds.is_finite().then_some(seconds)
+}
+
+/// One yt-dlp run: the final file.
+async fn download_once(
     tools: &ToolPaths,
     request: &DownloadRequest,
     progress: &ProgressHandle,
@@ -637,6 +833,55 @@ mod tests {
     }
 
     #[test]
+    fn short_audio_is_found_from_ffprobe_json() {
+        let probe = |video: &str, audio: &str| {
+            format!(
+                r#"{{"streams":[{{"codec_type":"video",{video}}},{{"codec_type":"audio",{audio}}}]}}"#
+            )
+        };
+        // The Windows reproduction: audio 812.97 s against 870 s of video.
+        let found = shortfall(&probe(
+            r#""duration":"870.000000""#,
+            r#""duration":"812.971995""#,
+        ))
+        .unwrap();
+        assert!((found.gap() - 57.03).abs() < 0.01);
+        // Encoder padding is not a cut.
+        assert_eq!(
+            shortfall(&probe(
+                r#""duration":"870.000000""#,
+                r#""duration":"870.009796""#
+            )),
+            None
+        );
+        assert_eq!(
+            shortfall(&probe(r#""duration":"870.0""#, r#""duration":"869.5""#)),
+            None
+        );
+        // mkv/webm: no per-stream duration, only the DURATION tag.
+        let found = shortfall(&probe(
+            r#""tags":{"DURATION":"00:14:30.000000000"}"#,
+            r#""tags":{"DURATION":"00:14:00.500000000"}"#,
+        ))
+        .unwrap();
+        assert!((found.gap() - 29.5).abs() < 0.001);
+        // No audio (VIDEO), no video (MP3) or no lengths: nothing to compare.
+        assert_eq!(
+            shortfall(r#"{"streams":[{"codec_type":"video","duration":"870"}]}"#),
+            None
+        );
+        assert_eq!(
+            shortfall(r#"{"streams":[{"codec_type":"audio","duration":"812"}]}"#),
+            None
+        );
+        assert_eq!(
+            shortfall(&probe(r#""duration":"N/A""#, r#""duration":"N/A""#)),
+            None
+        );
+        assert_eq!(shortfall("not json"), None);
+    }
+
+    #[test]
     fn remove_partials_deletes_only_the_jobs_folder() {
         let dir = tempfile::tempdir().unwrap();
         // Finished files that share the job's name must survive, whatever
@@ -745,6 +990,101 @@ mod tests {
         assert!(err.contains(&file.display().to_string()), "{err}");
         assert!(err.contains("is a file, not a folder"), "{err}");
         assert!(err.contains("--dir"), "{err}");
+    }
+
+    /// Fake yt-dlp and ffprobe for the short-audio checks: each yt-dlp run
+    /// writes the next audio length from `lengths` into `clip.mp4`, and
+    /// ffprobe reports 870 s of video and that audio length.
+    #[cfg(unix)]
+    fn short_audio_fakes(lengths: &[&str]) -> (tempfile::TempDir, ToolPaths, DownloadRequest) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(dir.path().join("lengths"), lengths.join("\n") + "\n").unwrap();
+        let root = dir.path().display();
+        let ytdlp = dir.path().join("yt-dlp");
+        std::fs::write(
+            &ytdlp,
+            format!(
+                "#!/bin/sh\n\
+                 n=$(cat '{root}/count' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{root}/count'\n\
+                 mkdir -p '{root}/out'\n\
+                 sed -n \"${{n}}p\" '{root}/lengths' > '{root}/out/clip.mp4'\n\
+                 echo '[ytd-file] {root}/out/clip.mp4'\n"
+            ),
+        )
+        .unwrap();
+        let ffprobe = bin.join("ffprobe");
+        std::fs::write(
+            &ffprobe,
+            "#!/bin/sh\n\
+             for a; do f=$a; done\n\
+             printf '{\"streams\":[{\"codec_type\":\"video\",\"duration\":\"870\"},{\"codec_type\":\"audio\",\"duration\":\"%s\"}]}' \"$(cat \"$f\")\"\n",
+        )
+        .unwrap();
+        for script in [&ytdlp, &ffprobe] {
+            std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let tools = ToolPaths {
+            ytdlp,
+            ffmpeg: bin.join("ffmpeg"),
+            deno: None,
+            cookies: None,
+        };
+        let request = DownloadRequest {
+            url: "https://example.com/v".into(),
+            title: "clip".into(),
+            kind: DownloadKind::Merged,
+            video_format: None,
+            audio_format: None,
+            name: "clip".into(),
+            dir: out,
+            trim_start: Some(18.0),
+            trim_end: None,
+            expected_size: 0,
+        };
+        (dir, tools, request)
+    }
+
+    /// Two short results cut at different points fail the job and keep the
+    /// longer one under the marked name only; trying again downloads anew.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn short_audio_fails_then_a_retry_downloads_again() {
+        let (_dir, tools, request) = short_audio_fakes(&["800", "820", "870"]);
+        let progress = ProgressHandle::Hidden;
+        let error = download(&tools, &request, &progress).await.unwrap_err();
+        let final_file = request.dir.join("clip.mp4");
+        let marked = request.dir.join("clip (short audio).mp4");
+        assert!(
+            format!("{error:#}").contains("clip (short audio).mp4"),
+            "{error:#}"
+        );
+        assert!(
+            !final_file.exists(),
+            "a known-short file must not keep the final name"
+        );
+        assert_eq!(std::fs::read_to_string(&marked).unwrap().trim(), "820");
+        // Retrying the job downloads again (third length: whole audio).
+        assert_eq!(
+            download(&tools, &request, &progress).await.unwrap(),
+            final_file
+        );
+        assert!(!marked.exists());
+    }
+
+    /// A source whose own audio is shorter gives the same length twice: kept.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn short_audio_that_repeats_is_the_source() {
+        let (_dir, tools, request) = short_audio_fakes(&["850", "850.4"]);
+        let file = download(&tools, &request, &ProgressHandle::Hidden)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "850.4");
+        assert!(!request.dir.join("clip (short audio).mp4").exists());
     }
 
     /// A fake yt-dlp that floods stderr with more than a pipe buffer of

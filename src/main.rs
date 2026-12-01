@@ -393,11 +393,30 @@ async fn download(tools: &ToolPaths, request: &DownloadRequest) -> Result<()> {
 /// Tools, installing what is missing on first use. `cookies` overrides the
 /// saved sign-in for this run.
 async fn ensure_tools(cookies: Option<CookieSource>) -> Result<ToolPaths> {
+    let installable = tools::missing().into_iter().any(tools::can_install);
     let mut paths = match tools::resolve() {
-        Ok(paths) if paths.deno.is_some() || !tools::can_install(Tool::Deno) => paths,
+        Ok(paths) if !installable => paths,
         _ => {
             println!("Setting up tools in {}", config::tools_dir().display());
-            tools::install_missing(|tool| ProgressHandle::cli(tool.key())).await?
+            match tools::install_missing(|tool| ProgressHandle::cli(tool.key())).await {
+                Ok(paths) => paths,
+                // ytd's own ffmpeg could not be installed, but one on PATH
+                // still works: say so and go on with it.
+                Err(error) => match tools::resolve() {
+                    Ok(paths) => {
+                        if paths.ffmpeg.starts_with(config::tools_dir()) {
+                            eprintln!("Warning: {error:#}");
+                        } else {
+                            eprintln!(
+                                "Warning: {error:#}. Using {} for now.",
+                                paths.ffmpeg.display()
+                            );
+                        }
+                        paths
+                    }
+                    Err(_) => return Err(error),
+                },
+            }
         }
     };
     if cookies.is_some() {

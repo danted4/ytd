@@ -60,7 +60,7 @@ Screenshots use Blender Studio's open movies (Creative Commons).
 ## Prerequisite
 
 - **Nothing to install.** On first run ytd downloads yt-dlp, ffmpeg and deno (the JavaScript runtime yt-dlp uses for YouTube) into its own folder. Each file is checked against its publisher's SHA-256 checksums.
-- **macOS:** ffmpeg comes from ytd's own static build ([danted4/ffmpeg-macos](https://github.com/danted4/ffmpeg-macos), GPL), installed only when no ffmpeg is found. If you already have one (for example from `brew install ffmpeg`), ytd uses it and installs nothing. Once ytd has installed its own, that one is used and kept up to date.
+- **ffmpeg is always ytd's own:** ytd installs its own ffmpeg even if one is already installed (on PATH, or from `brew install ffmpeg`), so every computer merges and trims with the same build. On macOS it comes from ytd's static build ([danted4/ffmpeg-macos](https://github.com/danted4/ffmpeg-macos), GPL); on Windows and Linux from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds). An ffmpeg already installed is used only until ytd's own is installed, or while that install fails (for example offline), and ytd says so.
 
 ## Windows
 
@@ -150,7 +150,7 @@ Queue:
 
 - An empty queue shows a single line in the middle of the window.
 - Downloads run in parallel up to the limit in settings (default 2).
-- A new download shows **starting** with a sliding bar while yt-dlp reads the video page, then **downloading** with its progress. A trimmed download has no size until it ends, so its bar keeps sliding. **merging** and **converting** show while ffmpeg finishes the file.
+- A new download shows **starting** with a sliding bar while yt-dlp reads the video page, then **downloading** with its progress. A trimmed download has no size until it ends, so its bar keeps sliding. If its audio comes out shorter than its video (YouTube can drop the connection while ffmpeg re-encodes a long trim), ytd renames it "<name> (short audio)" and downloads it once more. A second file cut the same way means the video's own audio is shorter: it is kept and the marked one removed. Otherwise the job fails with that reason and keeps the longer file under the marked name, and trying the job again downloads it again. **merging** and **converting** show while ffmpeg finishes the file.
 - **pause** keeps the partial file and **resume** continues from it. **stop** cancels and deletes the partial files.
 - **search** filters the list by title, link, folder, type, date or status. Esc clears it.
 - Click a title to open its folder. The list is saved between runs.
@@ -195,6 +195,8 @@ ytd cookies [status|browser <name>|file <path>|off]
 ```
 
 `ytd tools update` downloads only the tools that are behind their latest release; `--force` re-installs all of them.
+
+Each command first installs any tool ytd is missing, ytd's own ffmpeg included. While that install can't run (offline, or GitHub blocked), every command tries it again and waits for the connection to time out before it carries on with an ffmpeg already installed, with a warning.
 
 `ytd cookies browser firefox` (or `file cookies.txt`) tests the browser's YouTube sign-in and, if it works, uses it from then on. For a single run, add `--cookies-from <browser>` or `--cookies <file>` to any command.
 
