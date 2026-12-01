@@ -72,9 +72,9 @@ pub struct ToolRecord {
 
 pub const GLASS_TINT_MIN: u8 = 40;
 pub const GLASS_TINT_MAX: u8 = 210;
-/// 60% of the min..=max range (still 40–210).
+/// 70% of the min..=max range (still 40–210); torrenter uses 60%.
 pub const GLASS_TINT_DEFAULT: u8 =
-    GLASS_TINT_MIN + ((GLASS_TINT_MAX - GLASS_TINT_MIN) as u16 * 60 / 100) as u8;
+    GLASS_TINT_MIN + ((GLASS_TINT_MAX - GLASS_TINT_MIN) as u16 * 70 / 100) as u8;
 
 fn default_glass_tint() -> u8 {
     GLASS_TINT_DEFAULT
@@ -237,8 +237,8 @@ mod tests {
         assert_eq!(normalize_glass_tint(255), GLASS_TINT_MAX);
         assert_eq!(glass_tint_from_percent(0), GLASS_TINT_MIN);
         assert_eq!(glass_tint_from_percent(100), GLASS_TINT_MAX);
-        assert_eq!(glass_tint_from_percent(60), GLASS_TINT_DEFAULT);
-        assert_eq!(glass_tint_percent(GLASS_TINT_DEFAULT), 60);
+        assert_eq!(glass_tint_from_percent(70), GLASS_TINT_DEFAULT);
+        assert_eq!(glass_tint_percent(GLASS_TINT_DEFAULT), 70);
         let parsed: AppConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(parsed.glass_tint, GLASS_TINT_DEFAULT);
         assert_eq!(AppConfig::default().glass_tint, GLASS_TINT_DEFAULT);
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn fullscreen_uses_max_tint_without_changing_saved() {
-        let saved = glass_tint_from_percent(60);
+        let saved = glass_tint_from_percent(70);
         assert_eq!(effective_glass_tint(saved, true), GLASS_TINT_MAX);
         assert_eq!(effective_glass_tint(saved, false), saved);
         assert_eq!(saved, GLASS_TINT_DEFAULT);
