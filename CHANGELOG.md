@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.1.4
+
+- **Empty queue:** an empty queue shows one line in the middle of the window, as in torrenter, without the "queue (0)" header. "no jobs match that search" is centred too.
+- **One keychain prompt when signing in:** picking a browser in the sign-in card tested it on the refused video, then fetched that video a second time, so macOS asked for the keychain twice. The test's result is now shown directly, also when signing in from settings while the card is open. A test that ends after you fetched another link no longer brings the old one back. Choose **Always Allow** in that prompt, or macOS asks again for every video.
+- **Sign-in hints per OS:** under the browser choices, ytd says what the OS will ask for: the keychain password on macOS, the lock and the encryption of Chromium browsers on Windows, the desktop keyring on Linux. The readme covers the same.
+- **Clearer sign-in errors:** on Windows, a locked browser's message says to quit it from the system tray too, and to use Firefox or a cookies.txt file if it then reports encrypted cookies. When Safari's cookies can't be read ("operation not permitted" or "permission denied"), ytd now asks for Full Disk Access instead of showing yt-dlp's raw message or saying Safari is locked.
+- **A cookies.txt that lasts:** the import button's tip and the readme explain how to export from a private window so the cookies don't go stale.
+
 ## 4.1.3
 
 - **× in the link box:** it sits 8 px inside the box's right edge, like torrenter's file icon, instead of about 32 px in.

@@ -501,7 +501,9 @@ enum WorkerEvent {
     AppInstalled(Result<String, String>),
     CookiesTested {
         source: CookieSource,
-        result: Result<(), String>,
+        /// The link the test ran on, and that video's info.
+        tested: String,
+        result: Result<VideoInfo, String>,
     },
     /// A `config.json` write from the worker finished.
     ConfigSaved(Result<(), String>),
@@ -583,7 +585,12 @@ fn worker_loop(commands: Receiver<WorkerCmd>, events: Sender<WorkerEvent>, ctx: 
                 ),
                 WorkerCmd::TestCookies { source, url, tools } => {
                     let result = ytdlp::test_cookies(&tools, &source, &url).await;
-                    WorkerEvent::CookiesTested { source, result }
+                    let tested = ytdlp::cookie_test_url(&url).to_string();
+                    WorkerEvent::CookiesTested {
+                        source,
+                        tested,
+                        result,
+                    }
                 }
                 // Handled in order before spawning, above.
                 WorkerCmd::EditConfig { .. } => return,
@@ -1149,9 +1156,16 @@ impl GuiApp {
         let palette = self.palette();
         let current = self.session.tools().and_then(|t| t.cookies);
         let mut chosen = None;
+        let os_hint = |ui: &mut egui::Ui| {
+            if let Some(hint) = cookies::os_hint() {
+                ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(palette.dim)).wrap());
+            }
+        };
         if let Some(testing) = &self.cookie_test {
             ui.label(RichText::new(testing).color(palette.dim));
             paint_progress(ui, palette.fg, palette.row_alt, None, None);
+            // Kept while testing: that is when macOS shows the keychain prompt.
+            os_hint(ui);
             return None;
         }
         ui.horizontal_wrapped(|ui| {
@@ -1173,9 +1187,7 @@ impl GuiApp {
             let file_selected = matches!(current, Some(CookieSource::File { .. }));
             if ui
                 .selectable_label(file_selected, "import cookies.txt…")
-                .on_hover_text(
-                    "For any browser: export youtube.com cookies in Netscape (cookies.txt) format with a cookies.txt browser extension, then pick the file.",
-                )
+                .on_hover_text(cookies::COOKIES_TXT_HINT)
                 .clicked()
             {
                 if let Some(path) = rfd::FileDialog::new()
@@ -1190,6 +1202,7 @@ impl GuiApp {
                 chosen = Some(None);
             }
         });
+        os_hint(ui);
         if let Some(error) = &self.cookie_error {
             ui.add(egui::Label::new(RichText::new(error).color(palette.fail)).wrap());
         }
@@ -1213,11 +1226,22 @@ impl GuiApp {
         };
         self.fetch_seq += 1;
         self.fetch = Fetch::Loading;
+        // A sign-in test still running no longer retries an older link.
+        self.cookie_retry = None;
         let _ = self.tx.send(WorkerCmd::Fetch {
             seq: self.fetch_seq,
             url,
             tools,
         });
+    }
+
+    /// Show `info` as the draft for `url`, and fetch its thumbnail.
+    fn show_info(&mut self, seq: u64, url: String, info: VideoInfo) {
+        let thumb = info.thumbnail_url();
+        self.fetch = Fetch::Ready(Box::new(Draft::new(url, info)));
+        if let Some(thumb) = thumb {
+            let _ = self.tx.send(WorkerCmd::Thumb { seq, url: thumb });
+        }
     }
 
     fn drain_events(&mut self, ctx: &egui::Context) {
@@ -1268,13 +1292,7 @@ impl GuiApp {
                     }
                 }
                 WorkerEvent::Info { seq, url, result } if seq == self.fetch_seq => match result {
-                    Ok(info) => {
-                        let thumb = info.thumbnail_url();
-                        self.fetch = Fetch::Ready(Box::new(Draft::new(url, info)));
-                        if let Some(thumb) = thumb {
-                            let _ = self.tx.send(WorkerCmd::Thumb { seq, url: thumb });
-                        }
-                    }
+                    Ok(info) => self.show_info(seq, url, info),
                     Err(error) if cookies::youtube_wants_sign_in(&url, &error) => {
                         self.cookie_error = None;
                         self.fetch = Fetch::SignIn { url };
@@ -1319,16 +1337,36 @@ impl GuiApp {
                     self.installed_tag = Some(tag);
                     self.banner_hidden = false;
                 }
-                WorkerEvent::CookiesTested { source, result } => {
+                WorkerEvent::CookiesTested {
+                    source,
+                    tested,
+                    result,
+                } => {
                     self.cookie_test = None;
                     match result {
-                        Ok(()) => {
+                        Ok(info) => {
                             self.cookie_error = None;
                             self.toast(format!("using {}", source.usage()));
                             self.apply_cookies(Some(source));
-                            if let Some(url) = self.cookie_retry.take() {
-                                self.url = url;
-                                self.start_fetch();
+                            // Retry the refused video, unless the user has moved
+                            // on since. When the test ran on that video, show
+                            // its info instead of fetching again, which would
+                            // read the browser's cookies (and on macOS prompt
+                            // for the keychain) a second time.
+                            let refused = match &self.fetch {
+                                Fetch::SignIn { url } => Some(url.clone()),
+                                _ => None,
+                            };
+                            let retry = self.cookie_retry.take();
+                            if let Some(url) = refused {
+                                if retry.as_deref() == Some(url.as_str()) && tested == url {
+                                    self.url = url.clone();
+                                    self.fetch_seq += 1;
+                                    self.show_info(self.fetch_seq, url, info);
+                                } else {
+                                    self.url = url;
+                                    self.start_fetch();
+                                }
                             }
                         }
                         Err(reason) => self.cookie_error = Some(reason),
@@ -1761,6 +1799,14 @@ impl GuiApp {
     fn queue_ui(&mut self, ui: &mut egui::Ui) {
         let palette = self.palette();
         let jobs = self.session.jobs();
+        // An empty queue is one centred line, as in torrenter: no header.
+        if jobs.is_empty() {
+            self.job_query.clear();
+            ui.centered_and_justified(|ui| {
+                glass_label(ui, "no jobs yet — paste a link above", 14.0, palette.dim);
+            });
+            return;
+        }
         let any_finished = jobs.iter().any(|job| job.snapshot.is_finished());
         ui.horizontal(|ui| {
             glass_label(ui, format!("queue ({})", jobs.len()), 14.0, palette.dim);
@@ -1770,11 +1816,6 @@ impl GuiApp {
                 }
             });
         });
-        if jobs.is_empty() {
-            self.job_query.clear();
-            glass_label(ui, "nothing yet: paste a link above", 14.0, palette.dim);
-            return;
-        }
         search_row(
             ui,
             palette,
@@ -1789,7 +1830,9 @@ impl GuiApp {
             .filter(|job| job_matches(job, &self.job_query))
             .collect();
         if visible.is_empty() {
-            glass_label(ui, "no jobs match that search", 14.0, palette.dim);
+            ui.centered_and_justified(|ui| {
+                glass_label(ui, "no jobs match that search", 14.0, palette.dim);
+            });
             return;
         }
         let mut actions = Vec::new();
@@ -2017,9 +2060,12 @@ impl GuiApp {
             choice = self.sign_in_choices(ui, true);
         });
         match choice {
-            Some(Some(source)) => {
-                self.start_cookie_test(source, ytdlp::COOKIE_TEST_URL.to_string(), false)
-            }
+            // With the sign-in card showing, test on its video so that a
+            // success shows it without another cookie read.
+            Some(Some(source)) => match &self.fetch {
+                Fetch::SignIn { url } => self.start_cookie_test(source, url.clone(), true),
+                _ => self.start_cookie_test(source, ytdlp::COOKIE_TEST_URL.to_string(), false),
+            },
             Some(None) => {
                 self.apply_cookies(None);
                 self.toast("YouTube sign-in no longer used");

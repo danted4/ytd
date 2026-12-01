@@ -190,6 +190,23 @@ pub fn detect() -> Vec<Browser> {
         .collect()
 }
 
+/// What this OS asks of a browser sign-in, shown under the browser choices.
+pub fn os_hint() -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        Some("Chrome, Edge, Brave and the other Chromium browsers keep their cookie key in the keychain, so macOS asks for your login password before ytd can read it. Choose Always Allow: with Allow, it asks again for every video. Safari needs Full Disk Access for ytd (System Settings → Privacy & Security).")
+    } else if cfg!(windows) {
+        Some("On Windows, Chrome and the other Chromium browsers lock their cookies while they run and encrypt them so that other apps cannot read them. Firefox or a cookies.txt file works.")
+    } else if cfg!(target_os = "linux") {
+        Some("Chromium browsers keep their cookie key in the desktop keyring, which may ask to be unlocked.")
+    } else {
+        None
+    }
+}
+
+/// How to export a cookies.txt that keeps working: a browser that goes on
+/// using the session rotates its cookies and makes the export stale.
+pub const COOKIES_TXT_HINT: &str = "For any browser. An export from your everyday window stops working once the browser refreshes its cookies, so: open a private window, sign in to YouTube, go to youtube.com/robots.txt, export youtube.com cookies in Netscape (cookies.txt) format with a cookies.txt extension, then close the private window without signing out, and pick the file.";
+
 /// A failure on `url` that a YouTube sign-in can fix. Other sites' login
 /// errors don't count: the sign-in is only ever sent to YouTube.
 pub fn youtube_wants_sign_in(url: &str, message: &str) -> bool {
@@ -225,11 +242,28 @@ pub fn explain(source: &CookieSource, error: &str) -> String {
             "{name} encrypts its cookies so other apps cannot read them. Use another browser you are signed in to YouTube with, or import a cookies.txt file."
         );
     }
-    if (lower.contains("could not copy") && lower.contains("cookie"))
-        || lower.contains("database is locked")
-        || lower.contains("permission denied")
+    let browser = match source {
+        CookieSource::Browser { browser } => Some(browser.as_str()),
+        CookieSource::File { .. } => None,
+    };
+    if browser == Some("safari")
+        && (lower.contains("permission denied") || lower.contains("operation not permitted"))
     {
-        return format!("{name} is keeping its cookies locked while it runs. Close {name} completely, then try again.");
+        return "macOS keeps Safari's cookies private. Give ytd Full Disk Access in System Settings → Privacy & Security, or use another browser.".to_string();
+    }
+    // Only a browser's cookie database can be locked by the browser.
+    if browser.is_some()
+        && ((lower.contains("could not copy") && lower.contains("cookie"))
+            || lower.contains("database is locked")
+            || lower.contains("permission denied"))
+    {
+        let chromium = !matches!(browser, Some("firefox" | "safari"));
+        let close = if cfg!(windows) && chromium {
+            format!("Quit {name} completely, also from the system tray (it can keep running after its window closes), then try again. If it then says the cookies are encrypted, use Firefox or a cookies.txt file.")
+        } else {
+            format!("Close {name} completely, then try again.")
+        };
+        return format!("{name} is keeping its cookies locked while it runs. {close}");
     }
     if (lower.contains("could not find") || lower.contains("no such file"))
         && (lower.contains("cookie") || lower.contains("profile"))
@@ -295,7 +329,22 @@ mod tests {
             &browser("chrome"),
             "ERROR: Could not copy Chrome cookie database. See ..."
         )
-        .contains("Close Chrome completely"));
+        .starts_with("Chrome is keeping its cookies locked"));
+        assert!(explain(
+            &browser("safari"),
+            "ERROR: [Errno 1] Operation not permitted: '/Users/x/Library/Containers/com.apple.Safari'"
+        )
+        .contains("Full Disk Access"));
+        // A file ytd may not read is not a locked browser.
+        let file = CookieSource::File {
+            path: PathBuf::from("/x/cookies.txt"),
+        };
+        let denied = "ERROR: [Errno 1] Operation not permitted: '/x/cookies.txt'";
+        assert!(explain(&file, denied).starts_with("Could not use"));
+        assert!(!explain(&file, "PermissionError: permission denied").contains("locked"));
+        // Firefox is not told about the tray or encryption.
+        let firefox = explain(&browser("firefox"), "database is locked");
+        assert!(firefox.ends_with("Close Firefox completely, then try again."));
         assert!(explain(
             &browser("firefox"),
             "could not find firefox cookies database in C:\\x"
