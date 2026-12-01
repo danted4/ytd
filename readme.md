@@ -148,6 +148,7 @@ The folder under the link box is where downloads go. Click it to choose another 
 
 Queue:
 
+- An empty queue shows a single line in the middle of the window.
 - Downloads run in parallel up to the limit in settings (default 2).
 - A new download shows **starting** with a sliding bar while yt-dlp reads the video page, then **downloading** with its progress. A trimmed download has no size until it ends, so its bar keeps sliding. **merging** and **converting** show while ffmpeg finishes the file.
 - **pause** keeps the partial file and **resume** continues from it. **stop** cancels and deletes the partial files.
@@ -175,7 +176,13 @@ YouTube sometimes asks a computer to prove it is not a bot, especially after a l
 - **import cookies.txt…** works with any browser: export youtube.com cookies in Netscape (cookies.txt) format with a cookies.txt browser extension and pick the file.
 - Change it, or stop using it, in settings → **YouTube sign-in**.
 
-Supported browsers: Firefox, Chrome, Edge, Brave, Opera, Vivaldi, Chromium, Safari and Whale. On Windows, Chromium-based browsers (Chrome, Edge…) may encrypt their cookies so that other apps cannot read them. Firefox or a cookies.txt file always work.
+Supported browsers: Firefox, Chrome, Edge, Brave, Opera, Vivaldi, Chromium, Safari and Whale. What each OS asks for:
+
+- **macOS:** Chrome, Edge, Brave and the other Chromium browsers keep the key to their cookies in the keychain, so macOS asks for your login password the first time ytd reads them. Choose **Always Allow**. With **Allow** it asks again for every video, because every fetch and download reads the cookies again. Safari's cookies need Full Disk Access for ytd (System Settings → Privacy & Security). Firefox asks for nothing.
+- **Windows:** Chrome and the other Chromium browsers lock their cookie file while they run (some keep running in the system tray after their window closes), and recent versions encrypt their cookies so that only the browser itself can read them. Closing the browser fixes the lock but not the encryption. Firefox or a cookies.txt file works.
+- **Linux:** Chromium browsers keep the key in the desktop keyring (GNOME Keyring or KWallet), which may ask to be unlocked.
+
+A cookies.txt export stops working once the browser that exported it refreshes the session's cookies, which YouTube does often. For one that lasts, export from a session nothing else uses: open a private window, sign in to YouTube, go to `youtube.com/robots.txt`, export the cookies, then close the private window without signing out.
 
 ## CLI
 

@@ -501,7 +501,8 @@ enum WorkerEvent {
     AppInstalled(Result<String, String>),
     CookiesTested {
         source: CookieSource,
-        result: Result<(), String>,
+        /// The test video's info: the refused video when retrying it.
+        result: Result<VideoInfo, String>,
     },
     /// A `config.json` write from the worker finished.
     ConfigSaved(Result<(), String>),
@@ -1173,9 +1174,7 @@ impl GuiApp {
             let file_selected = matches!(current, Some(CookieSource::File { .. }));
             if ui
                 .selectable_label(file_selected, "import cookies.txt…")
-                .on_hover_text(
-                    "For any browser: export youtube.com cookies in Netscape (cookies.txt) format with a cookies.txt browser extension, then pick the file.",
-                )
+                .on_hover_text(cookies::COOKIES_TXT_HINT)
                 .clicked()
             {
                 if let Some(path) = rfd::FileDialog::new()
@@ -1190,6 +1189,9 @@ impl GuiApp {
                 chosen = Some(None);
             }
         });
+        if let Some(hint) = cookies::os_hint() {
+            ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(palette.dim)).wrap());
+        }
         if let Some(error) = &self.cookie_error {
             ui.add(egui::Label::new(RichText::new(error).color(palette.fail)).wrap());
         }
@@ -1218,6 +1220,15 @@ impl GuiApp {
             url,
             tools,
         });
+    }
+
+    /// Show `info` as the draft for `url`, and fetch its thumbnail.
+    fn show_info(&mut self, seq: u64, url: String, info: VideoInfo) {
+        let thumb = info.thumbnail_url();
+        self.fetch = Fetch::Ready(Box::new(Draft::new(url, info)));
+        if let Some(thumb) = thumb {
+            let _ = self.tx.send(WorkerCmd::Thumb { seq, url: thumb });
+        }
     }
 
     fn drain_events(&mut self, ctx: &egui::Context) {
@@ -1268,13 +1279,7 @@ impl GuiApp {
                     }
                 }
                 WorkerEvent::Info { seq, url, result } if seq == self.fetch_seq => match result {
-                    Ok(info) => {
-                        let thumb = info.thumbnail_url();
-                        self.fetch = Fetch::Ready(Box::new(Draft::new(url, info)));
-                        if let Some(thumb) = thumb {
-                            let _ = self.tx.send(WorkerCmd::Thumb { seq, url: thumb });
-                        }
-                    }
+                    Ok(info) => self.show_info(seq, url, info),
                     Err(error) if cookies::youtube_wants_sign_in(&url, &error) => {
                         self.cookie_error = None;
                         self.fetch = Fetch::SignIn { url };
@@ -1322,13 +1327,18 @@ impl GuiApp {
                 WorkerEvent::CookiesTested { source, result } => {
                     self.cookie_test = None;
                     match result {
-                        Ok(()) => {
+                        Ok(info) => {
                             self.cookie_error = None;
                             self.toast(format!("using {}", source.usage()));
                             self.apply_cookies(Some(source));
+                            // The test ran on the refused video: show its info
+                            // instead of fetching it again, which would read
+                            // the browser's cookies (and on macOS prompt for
+                            // the keychain) a second time.
                             if let Some(url) = self.cookie_retry.take() {
-                                self.url = url;
-                                self.start_fetch();
+                                self.url = url.clone();
+                                self.fetch_seq += 1;
+                                self.show_info(self.fetch_seq, url, info);
                             }
                         }
                         Err(reason) => self.cookie_error = Some(reason),
@@ -1761,6 +1771,14 @@ impl GuiApp {
     fn queue_ui(&mut self, ui: &mut egui::Ui) {
         let palette = self.palette();
         let jobs = self.session.jobs();
+        // An empty queue is one centred line, as in torrenter: no header.
+        if jobs.is_empty() {
+            self.job_query.clear();
+            ui.centered_and_justified(|ui| {
+                glass_label(ui, "no jobs yet — paste a link above", 14.0, palette.dim);
+            });
+            return;
+        }
         let any_finished = jobs.iter().any(|job| job.snapshot.is_finished());
         ui.horizontal(|ui| {
             glass_label(ui, format!("queue ({})", jobs.len()), 14.0, palette.dim);
@@ -1770,11 +1788,6 @@ impl GuiApp {
                 }
             });
         });
-        if jobs.is_empty() {
-            self.job_query.clear();
-            glass_label(ui, "nothing yet: paste a link above", 14.0, palette.dim);
-            return;
-        }
         search_row(
             ui,
             palette,
@@ -1789,7 +1802,9 @@ impl GuiApp {
             .filter(|job| job_matches(job, &self.job_query))
             .collect();
         if visible.is_empty() {
-            glass_label(ui, "no jobs match that search", 14.0, palette.dim);
+            ui.centered_and_justified(|ui| {
+                glass_label(ui, "no jobs match that search", 14.0, palette.dim);
+            });
             return;
         }
         let mut actions = Vec::new();

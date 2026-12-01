@@ -198,7 +198,7 @@ async fn cookies_command(action: CookiesAction) -> Result<()> {
     let result = ytdlp::test_cookies(&tools, &source, ytdlp::COOKIE_TEST_URL).await;
     spinner.finish_and_clear();
     match result {
-        Ok(()) => {
+        Ok(_) => {
             let usage = source.usage();
             config::edit_config(move |cfg| cfg.cookies = Some(source))?;
             println!("Using {usage} from now on.");
