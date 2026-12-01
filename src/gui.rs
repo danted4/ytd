@@ -2322,7 +2322,8 @@ fn draft_ui(
                 // is; a click copies the whole link.
                 let font = FontId::monospace(12.0);
                 let char_w = ui.fonts(|fonts| fonts.glyph_width(&font, 'x')).max(1.0);
-                let fits = (ui.available_width() / char_w).floor().max(8.0) as usize;
+                // One character of slack so rounding never wraps an exact fit.
+                let fits = ((ui.available_width() / char_w).floor() - 1.0).max(8.0) as usize;
                 let link = egui::Label::new(
                     RichText::new(truncate_middle(&draft.url, fits))
                         .font(font)
@@ -2457,7 +2458,10 @@ fn tile_button(
         Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(size, sense);
-    let lit = enabled && (response.hovered() || response.is_pointer_button_down_on());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
+    // Keyboard focus lights it like hover does.
+    let lit = enabled
+        && (response.hovered() || response.is_pointer_button_down_on() || response.has_focus());
     let ink = if enabled && (primary || lit) {
         palette.fg
     } else {
