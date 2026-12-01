@@ -242,15 +242,23 @@ pub fn explain(source: &CookieSource, error: &str) -> String {
             "{name} encrypts its cookies so other apps cannot read them. Use another browser you are signed in to YouTube with, or import a cookies.txt file."
         );
     }
-    let denied = lower.contains("permission denied") || lower.contains("operation not permitted");
-    if matches!(source, CookieSource::Browser { browser } if browser == "safari") && denied {
+    let browser = match source {
+        CookieSource::Browser { browser } => Some(browser.as_str()),
+        CookieSource::File { .. } => None,
+    };
+    if browser == Some("safari")
+        && (lower.contains("permission denied") || lower.contains("operation not permitted"))
+    {
         return "macOS keeps Safari's cookies private. Give ytd Full Disk Access in System Settings → Privacy & Security, or use another browser.".to_string();
     }
-    if (lower.contains("could not copy") && lower.contains("cookie"))
-        || lower.contains("database is locked")
-        || denied
+    // Only a browser's cookie database can be locked by the browser.
+    if browser.is_some()
+        && ((lower.contains("could not copy") && lower.contains("cookie"))
+            || lower.contains("database is locked")
+            || lower.contains("permission denied"))
     {
-        let close = if cfg!(windows) {
+        let chromium = !matches!(browser, Some("firefox" | "safari"));
+        let close = if cfg!(windows) && chromium {
             format!("Quit {name} completely, also from the system tray (it can keep running after its window closes), then try again. If it then says the cookies are encrypted, use Firefox or a cookies.txt file.")
         } else {
             format!("Close {name} completely, then try again.")
@@ -327,6 +335,16 @@ mod tests {
             "ERROR: [Errno 1] Operation not permitted: '/Users/x/Library/Containers/com.apple.Safari'"
         )
         .contains("Full Disk Access"));
+        // A file ytd may not read is not a locked browser.
+        let file = CookieSource::File {
+            path: PathBuf::from("/x/cookies.txt"),
+        };
+        let denied = "ERROR: [Errno 1] Operation not permitted: '/x/cookies.txt'";
+        assert!(explain(&file, denied).starts_with("Could not use"));
+        assert!(!explain(&file, "PermissionError: permission denied").contains("locked"));
+        // Firefox is not told about the tray or encryption.
+        let firefox = explain(&browser("firefox"), "database is locked");
+        assert!(firefox.ends_with("Close Firefox completely, then try again."));
         assert!(explain(
             &browser("firefox"),
             "could not find firefox cookies database in C:\\x"

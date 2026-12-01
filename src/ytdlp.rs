@@ -303,7 +303,17 @@ pub async fn fetch_info(tools: &ToolPaths, url: &str) -> Result<VideoInfo> {
 /// A short public video used to check a sign-in when no URL is at hand.
 pub const COOKIE_TEST_URL: &str = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
 
-/// Try `source` on `url` before saving it. On success it returns the video's
+/// The link a sign-in test runs on for `url`: the sign-in is only sent to
+/// YouTube, so other links are tested on a short public YouTube video.
+pub fn cookie_test_url(url: &str) -> &str {
+    if is_youtube_url(url) {
+        url
+    } else {
+        COOKIE_TEST_URL
+    }
+}
+
+/// Try `source` on `url` (see [`cookie_test_url`]) before saving it. On success it returns the video's
 /// info, so the caller can show it without a second run (each run reads the
 /// browser's cookies, which on macOS can mean another keychain prompt). The
 /// error is a plain-words reason (locked, encrypted, not signed in…) ready
@@ -315,13 +325,7 @@ pub async fn test_cookies(
 ) -> std::result::Result<VideoInfo, String> {
     let mut with_cookies = tools.clone();
     with_cookies.cookies = Some(source.clone());
-    // The sign-in is only sent to YouTube, so test it on a YouTube link.
-    let url = if is_youtube_url(url) {
-        url
-    } else {
-        COOKIE_TEST_URL
-    };
-    fetch_info(&with_cookies, url)
+    fetch_info(&with_cookies, cookie_test_url(url))
         .await
         .map_err(|error| crate::cookies::explain(source, &format!("{error:#}")))
 }

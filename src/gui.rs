@@ -501,7 +501,8 @@ enum WorkerEvent {
     AppInstalled(Result<String, String>),
     CookiesTested {
         source: CookieSource,
-        /// The test video's info: the refused video when retrying it.
+        /// The link the test ran on, and that video's info.
+        tested: String,
         result: Result<VideoInfo, String>,
     },
     /// A `config.json` write from the worker finished.
@@ -584,7 +585,12 @@ fn worker_loop(commands: Receiver<WorkerCmd>, events: Sender<WorkerEvent>, ctx: 
                 ),
                 WorkerCmd::TestCookies { source, url, tools } => {
                     let result = ytdlp::test_cookies(&tools, &source, &url).await;
-                    WorkerEvent::CookiesTested { source, result }
+                    let tested = ytdlp::cookie_test_url(&url).to_string();
+                    WorkerEvent::CookiesTested {
+                        source,
+                        tested,
+                        result,
+                    }
                 }
                 // Handled in order before spawning, above.
                 WorkerCmd::EditConfig { .. } => return,
@@ -1150,9 +1156,16 @@ impl GuiApp {
         let palette = self.palette();
         let current = self.session.tools().and_then(|t| t.cookies);
         let mut chosen = None;
+        let os_hint = |ui: &mut egui::Ui| {
+            if let Some(hint) = cookies::os_hint() {
+                ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(palette.dim)).wrap());
+            }
+        };
         if let Some(testing) = &self.cookie_test {
             ui.label(RichText::new(testing).color(palette.dim));
             paint_progress(ui, palette.fg, palette.row_alt, None, None);
+            // Kept while testing: that is when macOS shows the keychain prompt.
+            os_hint(ui);
             return None;
         }
         ui.horizontal_wrapped(|ui| {
@@ -1189,9 +1202,7 @@ impl GuiApp {
                 chosen = Some(None);
             }
         });
-        if let Some(hint) = cookies::os_hint() {
-            ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(palette.dim)).wrap());
-        }
+        os_hint(ui);
         if let Some(error) = &self.cookie_error {
             ui.add(egui::Label::new(RichText::new(error).color(palette.fail)).wrap());
         }
@@ -1215,6 +1226,8 @@ impl GuiApp {
         };
         self.fetch_seq += 1;
         self.fetch = Fetch::Loading;
+        // A sign-in test still running no longer retries an older link.
+        self.cookie_retry = None;
         let _ = self.tx.send(WorkerCmd::Fetch {
             seq: self.fetch_seq,
             url,
@@ -1324,21 +1337,36 @@ impl GuiApp {
                     self.installed_tag = Some(tag);
                     self.banner_hidden = false;
                 }
-                WorkerEvent::CookiesTested { source, result } => {
+                WorkerEvent::CookiesTested {
+                    source,
+                    tested,
+                    result,
+                } => {
                     self.cookie_test = None;
                     match result {
                         Ok(info) => {
                             self.cookie_error = None;
                             self.toast(format!("using {}", source.usage()));
                             self.apply_cookies(Some(source));
-                            // The test ran on the refused video: show its info
-                            // instead of fetching it again, which would read
-                            // the browser's cookies (and on macOS prompt for
-                            // the keychain) a second time.
-                            if let Some(url) = self.cookie_retry.take() {
-                                self.url = url.clone();
-                                self.fetch_seq += 1;
-                                self.show_info(self.fetch_seq, url, info);
+                            // Retry the refused video, unless the user has moved
+                            // on since. When the test ran on that video, show
+                            // its info instead of fetching again, which would
+                            // read the browser's cookies (and on macOS prompt
+                            // for the keychain) a second time.
+                            let refused = match &self.fetch {
+                                Fetch::SignIn { url } => Some(url.clone()),
+                                _ => None,
+                            };
+                            let retry = self.cookie_retry.take();
+                            if let Some(url) = refused {
+                                if retry.as_deref() == Some(url.as_str()) && tested == url {
+                                    self.url = url.clone();
+                                    self.fetch_seq += 1;
+                                    self.show_info(self.fetch_seq, url, info);
+                                } else {
+                                    self.url = url;
+                                    self.start_fetch();
+                                }
                             }
                         }
                         Err(reason) => self.cookie_error = Some(reason),
@@ -2032,9 +2060,12 @@ impl GuiApp {
             choice = self.sign_in_choices(ui, true);
         });
         match choice {
-            Some(Some(source)) => {
-                self.start_cookie_test(source, ytdlp::COOKIE_TEST_URL.to_string(), false)
-            }
+            // With the sign-in card showing, test on its video so that a
+            // success shows it without another cookie read.
+            Some(Some(source)) => match &self.fetch {
+                Fetch::SignIn { url } => self.start_cookie_test(source, url.clone(), true),
+                _ => self.start_cookie_test(source, ytdlp::COOKIE_TEST_URL.to_string(), false),
+            },
             Some(None) => {
                 self.apply_cookies(None);
                 self.toast("YouTube sign-in no longer used");
