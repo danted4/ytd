@@ -404,10 +404,14 @@ async fn ensure_tools(cookies: Option<CookieSource>) -> Result<ToolPaths> {
                 // still works: say so and go on with it.
                 Err(error) => match tools::resolve() {
                     Ok(paths) => {
-                        eprintln!(
-                            "Warning: {error:#}. Using {} for now.",
-                            paths.ffmpeg.display()
-                        );
+                        if paths.ffmpeg.starts_with(config::tools_dir()) {
+                            eprintln!("Warning: {error:#}");
+                        } else {
+                            eprintln!(
+                                "Warning: {error:#}. Using {} for now.",
+                                paths.ffmpeg.display()
+                            );
+                        }
                         paths
                     }
                     Err(_) => return Err(error),

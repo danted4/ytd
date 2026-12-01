@@ -1297,7 +1297,7 @@ impl GuiApp {
                         Err(error) => {
                             // With a fallback in use, say which one runs.
                             let fallback = tools::locate(Tool::Ffmpeg)
-                                .filter(|_| background)
+                                .filter(|path| background && !path.starts_with(config::tools_dir()))
                                 .map(|path| format!(" · using {} for now", path.display()))
                                 .unwrap_or_default();
                             self.toast_fail(format!("{error}{fallback}"));
