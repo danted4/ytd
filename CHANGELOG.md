@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.1.6
+
+- **Trims no longer lose audio at the end:** a trim makes ffmpeg re-encode the video while it streams the audio from YouTube. On a long video this takes minutes, and YouTube could reset the audio connection partway; ffmpeg then ended the audio there, kept the video to the end, and reported success. The file went silent 20 to 60 s before its end (seen on Windows with three different ffmpeg builds). ffmpeg now reconnects and carries on where it stopped.
+- **A short trim is caught:** after a trim, ytd compares the audio and video lengths with ffprobe. If the audio ends more than a second early, ytd downloads it once more, and if it is still short the job fails with that reason (the file is kept) instead of passing as done.
+- **ytd always uses its own ffmpeg:** before, an ffmpeg already on the computer (on PATH, or Homebrew's) was used instead, so results depended on whatever build that was (one Windows machine used a 2024 snapshot). ytd now installs its own on the next start and uses it; one already installed is only a fallback while ytd's can't be installed.
+
 ## 4.1.5
 
 - **The link moves into the preview:** once a video's preview shows, its link is shown in the tile and the link box empties for the next one. A long link keeps both ends, cut to the tile's width; hover shows the whole link and a click copies it. A link typed while the preview loaded is kept.

@@ -2,7 +2,10 @@
 //! ffmpeg/ffprobe (merge, mp3, trim) and deno (the JS runtime yt-dlp needs to
 //! solve YouTube's player).
 //!
-//! Lookup order: our `tools/` folder, then PATH. Missing tools are installed
+//! Lookup order: our `tools/` folder, then PATH. ffmpeg counts as missing
+//! until ytd has its own copy (`wants_own`), so every install trims and merges
+//! with the same build; one on PATH is only used if that install fails.
+//! Missing tools are installed
 //! from their publishers' GitHub releases only: the download URL must sit
 //! under `https://github.com/<repo>/releases/download/`, the size is capped,
 //! and the SHA-256 from the release's checksum file must match before the
@@ -100,11 +103,22 @@ pub fn locate(tool: Tool) -> Option<PathBuf> {
     })
 }
 
-/// Tools that are not installed anywhere we look.
+/// Tools ytd installs its own copy of even when one is on PATH: ffmpeg, so
+/// trims and merges run on the build ytd ships everywhere (a Windows PATH
+/// held a 2024 snapshot). Only where ytd can install it.
+pub fn wants_own(tool: Tool) -> bool {
+    tool == Tool::Ffmpeg && can_install(tool)
+}
+
+/// Tools that are not installed anywhere we look, plus those ytd wants its
+/// own copy of and does not have yet.
 pub fn missing() -> Vec<Tool> {
     Tool::ALL
         .into_iter()
-        .filter(|tool| locate(*tool).is_none())
+        .filter(|tool| {
+            let ours = config::tools_dir().join(tool.exe_name()).is_file();
+            !ours && (wants_own(*tool) || locate(*tool).is_none())
+        })
         .collect()
 }
 
@@ -242,7 +256,7 @@ fn plan_for(tool: Tool, os: &str, arch: &str) -> Option<Plan> {
     }
 }
 
-fn exe_for(os: &str, stem: &str) -> String {
+pub(crate) fn exe_for(os: &str, stem: &str) -> String {
     if os == "windows" {
         format!("{stem}.exe")
     } else {
@@ -501,13 +515,14 @@ pub async fn install_missing(progress_for: impl Fn(Tool) -> ProgressHandle) -> R
     }
 }
 
-/// The tools [`update_all`] touches: ours or missing, and installable here.
+/// The tools [`update_all`] touches: ours, missing or wanted as our own
+/// ([`wants_own`]), and installable here.
 pub fn managed() -> Vec<Tool> {
     Tool::ALL
         .into_iter()
         .filter(|tool| {
             let ours = config::tools_dir().join(tool.exe_name()).is_file();
-            (ours || locate(*tool).is_none()) && can_install(*tool)
+            (ours || wants_own(*tool) || locate(*tool).is_none()) && can_install(*tool)
         })
         .collect()
 }
@@ -1184,6 +1199,25 @@ mod tests {
             b"ffprobe-bytes"
         );
         assert!(!dir.path().join("readme.txt").exists());
+    }
+
+    /// ffmpeg is missing until ytd's own folder has it, even with one on
+    /// PATH (that one stays the fallback for `locate`).
+    #[test]
+    fn ffmpeg_on_path_still_counts_as_missing() {
+        let _env = crate::config::test_env::temp_config();
+        assert!(wants_own(Tool::Ffmpeg));
+        assert!(!wants_own(Tool::YtDlp));
+        assert!(missing().contains(&Tool::Ffmpeg));
+        assert!(managed().contains(&Tool::Ffmpeg));
+        let dir = config::tools_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(Tool::Ffmpeg.exe_name()), b"bin").unwrap();
+        assert!(!missing().contains(&Tool::Ffmpeg));
+        assert_eq!(
+            locate(Tool::Ffmpeg),
+            Some(dir.join(Tool::Ffmpeg.exe_name()))
+        );
     }
 
     /// "update tools" asks GitHub first: a tool at the latest release is

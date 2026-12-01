@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -449,7 +449,92 @@ impl Totals {
 /// Run one download. Returns the final file. Pause and stop kill yt-dlp
 /// and come back as [`DownloadPaused`] / [`DownloadStopped`]; a later run
 /// with the same request continues from yt-dlp's `.part` files.
+/// How much shorter than the video a trimmed file's audio may be before it
+/// counts as cut off (encoders pad the two streams by a few frames).
+const SHORT_AUDIO_SLACK: f64 = 1.0;
+
+/// Download `request`. A trim is checked afterwards: if its audio ends well
+/// before its video (the audio connection dropped mid-encode and ffmpeg
+/// still exited 0), it is downloaded once more, and fails if still short.
 pub async fn download(
+    tools: &ToolPaths,
+    request: &DownloadRequest,
+    progress: &ProgressHandle,
+) -> Result<PathBuf> {
+    let file = download_once(tools, request, progress).await?;
+    if !request.trim().is_set() {
+        return Ok(file);
+    }
+    if audio_shortfall(tools, &file).await.is_none() {
+        return Ok(file);
+    }
+    // yt-dlp skips a file that is already there: remove it to fetch again.
+    tokio::fs::remove_file(&file)
+        .await
+        .with_context(|| format!("failed to remove {}", file.display()))?;
+    let file = download_once(tools, request, progress).await?;
+    match audio_shortfall(tools, &file).await {
+        None => Ok(file),
+        Some(gap) => bail!(
+            "the trimmed file's audio stops {gap:.0} s before its video, twice: the connection to YouTube dropped while ffmpeg re-encoded. The file was kept as {}. Try again, or trim a shorter part.",
+            file.display()
+        ),
+    }
+}
+
+/// Seconds by which `file`'s audio ends before its video, when that is more
+/// than [`SHORT_AUDIO_SLACK`]. `None` when it is fine, the file has no audio
+/// or no video, or ffprobe can't tell (a check that can't run never fails
+/// a download).
+async fn audio_shortfall(tools: &ToolPaths, file: &Path) -> Option<f64> {
+    let ffprobe = tools
+        .ffmpeg_dir()
+        .join(crate::tools::exe_for(std::env::consts::OS, "ffprobe"));
+    let mut cmd = Command::new(&ffprobe);
+    cmd.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=codec_type,duration",
+        "-of",
+        "csv=p=0",
+    ])
+    .arg(file)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = tokio::time::timeout(Duration::from_secs(60), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    shortfall(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// [`audio_shortfall`] on ffprobe's `csv=p=0` lines ("video,870.000000").
+fn shortfall(probe: &str) -> Option<f64> {
+    let longest = |kind: &str| {
+        probe
+            .lines()
+            .filter_map(|line| line.trim().split_once(','))
+            .filter(|(codec_type, _)| *codec_type == kind)
+            .filter_map(|(_, duration)| duration.trim().parse::<f64>().ok())
+            .fold(None, |best: Option<f64>, d| {
+                Some(best.map_or(d, |b| b.max(d)))
+            })
+    };
+    let gap = longest("video")? - longest("audio")?;
+    (gap > SHORT_AUDIO_SLACK).then_some(gap)
+}
+
+async fn download_once(
     tools: &ToolPaths,
     request: &DownloadRequest,
     progress: &ProgressHandle,
@@ -634,6 +719,20 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn short_audio_is_found_from_ffprobe_lines() {
+        // The Windows reproduction: audio 812.97 s against 870 s of video.
+        let gap = shortfall("video,870.000000\naudio,812.971995\n").unwrap();
+        assert!((gap - 57.03).abs() < 0.01);
+        // Encoder padding is not a cut.
+        assert_eq!(shortfall("video,870.000000\naudio,870.009796\n"), None);
+        assert_eq!(shortfall("video,870.0\naudio,869.5\n"), None);
+        // No audio (VIDEO), no video (MP3) or no durations: nothing to compare.
+        assert_eq!(shortfall("video,870.000000\n"), None);
+        assert_eq!(shortfall("audio,812.0\n"), None);
+        assert_eq!(shortfall("video,N/A\naudio,N/A\n"), None);
     }
 
     #[test]
