@@ -1235,8 +1235,13 @@ impl GuiApp {
         });
     }
 
-    /// Show `info` as the draft for `url`, and fetch its thumbnail.
+    /// Show `info` as the draft for `url`, and fetch its thumbnail. The link
+    /// moves into the tile: the box empties for the next one, unless another
+    /// link was typed meanwhile.
     fn show_info(&mut self, seq: u64, url: String, info: VideoInfo) {
+        if self.url.trim() == url {
+            self.url.clear();
+        }
         let thumb = info.thumbnail_url();
         self.fetch = Fetch::Ready(Box::new(Draft::new(url, info)));
         if let Some(thumb) = thumb {
@@ -1360,7 +1365,6 @@ impl GuiApp {
                             let retry = self.cookie_retry.take();
                             if let Some(url) = refused {
                                 if retry.as_deref() == Some(url.as_str()) && tested == url {
-                                    self.url = url.clone();
                                     self.fetch_seq += 1;
                                     self.show_info(self.fetch_seq, url, info);
                                 } else {
@@ -1665,8 +1669,13 @@ impl GuiApp {
     /// Start over: empty the box and drop whatever the area below shows. A
     /// fetch still running is abandoned (its result no longer matches
     /// `fetch_seq`), and a sign-in test no longer refetches when it ends.
+    /// A preview tile already holds its own link and has **dismiss**, so it
+    /// stays: only the next link being typed is cleared.
     fn clear_input(&mut self) {
         self.url.clear();
+        if matches!(self.fetch, Fetch::Ready(_)) {
+            return;
+        }
         self.fetch_seq += 1;
         self.fetch = Fetch::Idle;
         self.cookie_retry = None;
@@ -2305,6 +2314,17 @@ fn draft_ui(
                 if !meta.is_empty() {
                     ui.label(RichText::new(meta.join(" · ")).color(palette.dim));
                 }
+                // The link this tile is for: the box above empties once it
+                // shows. Long links keep both ends.
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(truncate_middle(&draft.url, 72))
+                            .size(12.0)
+                            .color(palette.dim),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&draft.url);
                 ui.horizontal_wrapped(|ui| {
                     for kind in DownloadKind::ALL {
                         let response = ui
@@ -2387,14 +2407,33 @@ fn draft_ui(
         if let Err(error) = &request {
             ui.label(RichText::new(error).color(palette.fail));
         }
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let add = ui.add_enabled(request.is_ok(), egui::Button::new("add to queue"));
-            if add.clicked() {
+            // Buttons on the card would share its fill and read as text:
+            // give them their own fill and a border, the primary one in fg
+            // (torrenter's "save account").
+            let ready = request.is_ok();
+            let add = egui::Button::new(RichText::new("add to queue").color(if ready {
+                palette.fg
+            } else {
+                palette.dim
+            }))
+            .fill(palette.bg)
+            .stroke(Stroke::new(
+                1.0_f32,
+                if ready { palette.fg } else { palette.dim },
+            ))
+            .min_size(egui::vec2(0.0, 26.0));
+            if ui.add_enabled(ready, add).clicked() {
                 if let Ok(request) = request.clone() {
                     action = Some(DraftAction::Queue(request));
                 }
             }
-            if ui.button("dismiss").clicked() {
+            let dismiss = egui::Button::new(RichText::new("dismiss").color(palette.dim))
+                .fill(palette.bg)
+                .stroke(Stroke::new(1.0_f32, palette.dim))
+                .min_size(egui::vec2(0.0, 26.0));
+            if ui.add(dismiss).clicked() {
                 action = Some(DraftAction::Dismiss);
             }
         });

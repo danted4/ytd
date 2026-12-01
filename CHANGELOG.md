@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.1.5
+
+- **The link moves into the preview:** once a video's preview shows, its link is shown in the tile (long links keep both ends; hover for the whole link) and the link box empties for the next one. A link typed while the preview loaded is kept. **×** and Esc now clear only the box while a preview shows; **dismiss** drops the preview.
+- **add to queue** and **dismiss** look like buttons: each has its own background and a border, **add to queue** in the theme colour. Before, they shared the tile's background and read as plain text.
+
 ## 4.1.4
 
 - **Empty queue:** an empty queue shows one line in the middle of the window, as in torrenter, without the "queue (0)" header. "no jobs match that search" is centred too.
