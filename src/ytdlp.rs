@@ -992,10 +992,6 @@ mod tests {
         assert!(err.contains("--dir"), "{err}");
     }
 
-    /// A fake yt-dlp that floods stderr with more than a pipe buffer of
-    /// bytes that are not UTF-8, reports a merge there, and then the file.
-    /// The download must drain it all and finish (it used to hang).
-    #[cfg(unix)]
     /// Fake yt-dlp and ffprobe for the short-audio checks: each yt-dlp run
     /// writes the next audio length from `lengths` into `clip.mp4`, and
     /// ffprobe reports 870 s of video and that audio length.
@@ -1091,6 +1087,10 @@ mod tests {
         assert!(!request.dir.join("clip (short audio).mp4").exists());
     }
 
+    /// A fake yt-dlp that floods stderr with more than a pipe buffer of
+    /// bytes that are not UTF-8, reports a merge there, and then the file.
+    /// The download must drain it all and finish (it used to hang).
+    #[cfg(unix)]
     #[tokio::test]
     async fn non_utf8_stderr_does_not_hang_and_merging_shows() {
         use std::os::unix::fs::PermissionsExt;
