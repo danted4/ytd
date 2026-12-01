@@ -133,7 +133,7 @@ With auto-update on, `ytd.app` updates itself in place from 4.1.2 on (it replace
 ## GUI
 
 1. Paste a video link and press Enter (or click **fetch**).
-2. Check the preview: thumbnail, title, channel, duration and the link. The link moves from the box into the preview, so the box is empty for the next one.
+2. Check the preview: thumbnail, title, channel, duration and the link (click it to copy). The link moves from the box into the preview, so the box is empty for the next one.
 3. Choose what to download:
    - **MP4**: video and audio merged into an mp4 (recommended)
    - **MP3**: audio only, converted to mp3
@@ -142,7 +142,7 @@ With auto-update on, `ytd.app` updates itself in place from 4.1.2 on (it replace
 4. Pick the quality, rename the file if you like, and optionally set trim start/end times.
 5. Click **add to queue**, or **dismiss** to drop the preview.
 
-The **×** at the end of the link box (or Esc) clears it. While a preview is still loading, or a link failed, it also starts over. A preview that already shows stays until you add or dismiss it.
+The **×** at the end of the link box (or Esc) clears it, and cancels a link that is loading or failed. A preview that already shows stays until you add it, dismiss it, or fetch another link that loads.
 
 The folder under the link box is where downloads go. Click it to choose another one. Downloads already in the queue keep their folder.
 

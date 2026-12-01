@@ -642,6 +642,8 @@ enum ToolsState {
 
 struct Draft {
     url: String,
+    /// The fetch this draft came from: its thumbnail arrives with this seq.
+    seq: u64,
     info: VideoInfo,
     thumb: Option<egui::TextureHandle>,
     thumb_state: ThumbState,
@@ -661,10 +663,11 @@ enum ThumbState {
 }
 
 impl Draft {
-    fn new(url: String, info: VideoInfo) -> Self {
+    fn new(url: String, seq: u64, info: VideoInfo) -> Self {
         let name = default_name(&info.title);
         let mut draft = Self {
             url,
+            seq,
             thumb: None,
             thumb_state: if info.thumbnail_url().is_some() {
                 ThumbState::Loading
@@ -757,7 +760,6 @@ enum Fetch {
     SignIn {
         url: String,
     },
-    Ready(Box<Draft>),
 }
 
 struct Toast {
@@ -771,6 +773,8 @@ struct Toast {
 enum DraftAction {
     Queue(DownloadRequest),
     Dismiss,
+    /// The tile's link was clicked: copy it.
+    CopyLink(String),
 }
 
 enum RowAction {
@@ -790,6 +794,10 @@ pub struct GuiApp {
     url: String,
     fetch_seq: u64,
     fetch: Fetch,
+    /// The preview tile. Kept apart from `fetch` so that fetching the next
+    /// link (or a link that fails) leaves it on screen until a new preview
+    /// replaces it, or it is queued or dismissed.
+    draft: Option<Box<Draft>>,
     toasts: Vec<Toast>,
     toast_seq: u64,
     show_settings: bool,
@@ -897,6 +905,7 @@ impl GuiApp {
             url: String::new(),
             fetch_seq: 0,
             fetch: Fetch::Idle,
+            draft: None,
             toasts: Vec::new(),
             toast_seq: 0,
             show_settings: false,
@@ -1211,8 +1220,10 @@ impl GuiApp {
 
     // ------------------------------------------------------------- fetch
 
-    fn start_fetch(&mut self) {
-        let url = self.url.trim().to_string();
+    /// Fetch `url`'s info. A preview already showing stays until the new
+    /// one replaces it.
+    fn start_fetch(&mut self, url: String) {
+        let url = url.trim().to_string();
         if url.is_empty() {
             return;
         }
@@ -1243,7 +1254,8 @@ impl GuiApp {
             self.url.clear();
         }
         let thumb = info.thumbnail_url();
-        self.fetch = Fetch::Ready(Box::new(Draft::new(url, info)));
+        self.fetch = Fetch::Idle;
+        self.draft = Some(Box::new(Draft::new(url, seq, info)));
         if let Some(thumb) = thumb {
             let _ = self.tx.send(WorkerCmd::Thumb { seq, url: thumb });
         }
@@ -1304,8 +1316,8 @@ impl GuiApp {
                     }
                     Err(error) => self.fetch = Fetch::Failed(error),
                 },
-                WorkerEvent::Thumb { seq, result } if seq == self.fetch_seq => {
-                    if let Fetch::Ready(draft) = &mut self.fetch {
+                WorkerEvent::Thumb { seq, result } => {
+                    if let Some(draft) = self.draft.as_mut().filter(|draft| draft.seq == seq) {
                         match result {
                             Ok(image) => {
                                 draft.thumb = Some(ctx.load_texture(
@@ -1368,8 +1380,8 @@ impl GuiApp {
                                     self.fetch_seq += 1;
                                     self.show_info(self.fetch_seq, url, info);
                                 } else {
-                                    self.url = url;
-                                    self.start_fetch();
+                                    // Not through the box: it may hold a newer link.
+                                    self.start_fetch(url);
                                 }
                             }
                         }
@@ -1390,7 +1402,7 @@ impl GuiApp {
                     ));
                 }
                 // A newer fetch replaced this one.
-                WorkerEvent::Info { .. } | WorkerEvent::Thumb { .. } => {}
+                WorkerEvent::Info { .. } => {}
             }
         }
         for event in self.session.drain_events() {
@@ -1595,7 +1607,8 @@ impl GuiApp {
     }
 
     /// The URL box: bordered (dim, lit on hover or focus), with a × that
-    /// clears it at its right end. Enter fetches; × or Esc start over.
+    /// clears it at its right end. Enter fetches; × or Esc clear the box and
+    /// cancel a fetch, but keep a preview tile.
     fn url_row(&mut self, ui: &mut egui::Ui) {
         let ready = matches!(self.tools_state, ToolsState::Ready);
         let palette = self.palette();
@@ -1662,20 +1675,17 @@ impl GuiApp {
         if clear {
             self.clear_input();
         } else if fetch {
-            self.start_fetch();
+            self.start_fetch(self.url.clone());
         }
     }
 
-    /// Start over: empty the box and drop whatever the area below shows. A
-    /// fetch still running is abandoned (its result no longer matches
-    /// `fetch_seq`), and a sign-in test no longer refetches when it ends.
-    /// A preview tile already holds its own link and has **dismiss**, so it
-    /// stays: only the next link being typed is cleared.
+    /// Start over: empty the box and drop the loading, error or sign-in card
+    /// below it. A fetch still running is abandoned (its result no longer
+    /// matches `fetch_seq`), and a sign-in test no longer refetches when it
+    /// ends. A preview tile holds its own link and has **dismiss**, so it
+    /// stays.
     fn clear_input(&mut self) {
         self.url.clear();
-        if matches!(self.fetch, Fetch::Ready(_)) {
-            return;
-        }
         self.fetch_seq += 1;
         self.fetch = Fetch::Idle;
         self.cookie_retry = None;
@@ -1753,9 +1763,8 @@ impl GuiApp {
             if let Some(Some(source)) = chosen {
                 self.start_cookie_test(source, url, true);
             }
-            return;
         }
-        match &mut self.fetch {
+        match &self.fetch {
             Fetch::Idle => {}
             Fetch::Loading => {
                 card(ui, palette, |ui| {
@@ -1771,35 +1780,29 @@ impl GuiApp {
             }
             // Drawn above, before this match borrows `self.fetch`.
             Fetch::SignIn { .. } => {}
-            Fetch::Ready(draft) => {
-                action = draft_ui(ui, draft, palette, &self.download_dir);
+        }
+        // The box no longer holds the draft's link (it moved into the tile),
+        // so queueing or dismissing leaves whatever is typed there alone.
+        if let Some(draft) = self.draft.as_mut() {
+            if !matches!(self.fetch, Fetch::Idle) {
+                ui.add_space(8.0);
             }
+            action = draft_ui(ui, draft, palette, &self.download_dir);
         }
         match action {
-            Some(DraftAction::Queue(request)) => {
-                let queued_url = request.url.clone();
-                match self.session.queue(request) {
-                    Ok(_) => {
-                        self.fetch = Fetch::Idle;
-                        // A leftover search must not hide the new job.
-                        self.job_query.clear();
-                        // Keep a link typed while this one was loading.
-                        if self.url.trim() == queued_url {
-                            self.url.clear();
-                        }
-                        self.session.persist(true);
-                    }
-                    Err(error) => self.toast_fail(error),
+            Some(DraftAction::Queue(request)) => match self.session.queue(request) {
+                Ok(_) => {
+                    self.draft = None;
+                    // A leftover search must not hide the new job.
+                    self.job_query.clear();
+                    self.session.persist(true);
                 }
-            }
-            Some(DraftAction::Dismiss) => {
-                // Clear the link too, unless another one was typed meanwhile.
-                if let Fetch::Ready(draft) = &self.fetch {
-                    if self.url.trim() == draft.url {
-                        self.url.clear();
-                    }
-                }
-                self.fetch = Fetch::Idle;
+                Err(error) => self.toast_fail(error),
+            },
+            Some(DraftAction::Dismiss) => self.draft = None,
+            Some(DraftAction::CopyLink(url)) => {
+                ui.ctx().copy_text(url);
+                self.toast("link copied");
             }
             None => {}
         }
@@ -2315,16 +2318,23 @@ fn draft_ui(
                     ui.label(RichText::new(meta.join(" · ")).color(palette.dim));
                 }
                 // The link this tile is for: the box above empties once it
-                // shows. Long links keep both ends.
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(truncate_middle(&draft.url, 72))
-                            .size(12.0)
-                            .color(palette.dim),
-                    )
-                    .truncate(),
+                // shows. Long links keep both ends, cut to the width there
+                // is; a click copies the whole link.
+                let font = FontId::monospace(12.0);
+                let char_w = ui.fonts(|fonts| fonts.glyph_width(&font, 'x')).max(1.0);
+                let fits = (ui.available_width() / char_w).floor().max(8.0) as usize;
+                let link = egui::Label::new(
+                    RichText::new(truncate_middle(&draft.url, fits))
+                        .font(font)
+                        .color(palette.dim),
                 )
-                .on_hover_text(&draft.url);
+                .sense(Sense::click());
+                if click_cursor(ui.add(link))
+                    .on_hover_text(format!("{}\nclick to copy", draft.url))
+                    .clicked()
+                {
+                    action = Some(DraftAction::CopyLink(draft.url.clone()));
+                }
                 ui.horizontal_wrapped(|ui| {
                     for kind in DownloadKind::ALL {
                         let response = ui
@@ -2409,36 +2419,65 @@ fn draft_ui(
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            // Buttons on the card would share its fill and read as text:
-            // give them their own fill and a border, the primary one in fg
-            // (torrenter's "save account").
             let ready = request.is_ok();
-            let add = egui::Button::new(RichText::new("add to queue").color(if ready {
-                palette.fg
-            } else {
-                palette.dim
-            }))
-            .fill(palette.bg)
-            .stroke(Stroke::new(
-                1.0_f32,
-                if ready { palette.fg } else { palette.dim },
-            ))
-            .min_size(egui::vec2(0.0, 26.0));
-            if ui.add_enabled(ready, add).clicked() {
+            if tile_button(ui, palette, "add to queue", true, ready).clicked() {
                 if let Ok(request) = request.clone() {
                     action = Some(DraftAction::Queue(request));
                 }
             }
-            let dismiss = egui::Button::new(RichText::new("dismiss").color(palette.dim))
-                .fill(palette.bg)
-                .stroke(Stroke::new(1.0_f32, palette.dim))
-                .min_size(egui::vec2(0.0, 26.0));
-            if ui.add(dismiss).clicked() {
+            if tile_button(ui, palette, "dismiss", false, true).clicked() {
                 action = Some(DraftAction::Dismiss);
             }
         });
     });
     action
+}
+
+/// A button inside a card. egui's buttons take the card's own fill and no
+/// border, so they read as text there: this one has a darker fill and a
+/// border, lit (fg, lighter fill) on hover or press. `primary` keeps the
+/// border and text in fg (torrenter's "save account"). Disabled, it stays
+/// dim and ignores clicks.
+fn tile_button(
+    ui: &mut egui::Ui,
+    palette: Theme,
+    text: &str,
+    primary: bool,
+    enabled: bool,
+) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        FontId::monospace(13.0),
+        Color32::PLACEHOLDER,
+    );
+    let size = egui::vec2(galley.size().x + 24.0, 26.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let lit = enabled && (response.hovered() || response.is_pointer_button_down_on());
+    let ink = if enabled && (primary || lit) {
+        palette.fg
+    } else {
+        palette.dim
+    };
+    let fill = if lit { palette.row_alt } else { palette.bg };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        4.0,
+        fill,
+        Stroke::new(1.0_f32, ink),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
+    if enabled {
+        click_cursor(response)
+    } else {
+        response
+    }
 }
 
 fn format_combo(
