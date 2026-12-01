@@ -60,7 +60,7 @@ Screenshots use Blender Studio's open movies (Creative Commons).
 ## Prerequisite
 
 - **Nothing to install.** On first run ytd downloads yt-dlp, ffmpeg and deno (the JavaScript runtime yt-dlp uses for YouTube) into its own folder. Each file is checked against its publisher's SHA-256 checksums.
-- **ffmpeg is always ytd's own:** ytd installs its own ffmpeg even if one is already installed (on PATH, or from `brew install ffmpeg`), so every computer merges and trims with the same build. On macOS it comes from ytd's static build ([danted4/ffmpeg-macos](https://github.com/danted4/ffmpeg-macos), GPL); on Windows and Linux from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds). An ffmpeg already installed is used only while ytd's own can't be installed (for example offline).
+- **ffmpeg is always ytd's own:** ytd installs its own ffmpeg even if one is already installed (on PATH, or from `brew install ffmpeg`), so every computer merges and trims with the same build. On macOS it comes from ytd's static build ([danted4/ffmpeg-macos](https://github.com/danted4/ffmpeg-macos), GPL); on Windows and Linux from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds). An ffmpeg already installed is used only until ytd's own is installed, or while that install fails (for example offline), and ytd says so.
 
 ## Windows
 
@@ -150,7 +150,7 @@ Queue:
 
 - An empty queue shows a single line in the middle of the window.
 - Downloads run in parallel up to the limit in settings (default 2).
-- A new download shows **starting** with a sliding bar while yt-dlp reads the video page, then **downloading** with its progress. A trimmed download has no size until it ends, so its bar keeps sliding. If its audio comes out shorter than its video (YouTube can drop the connection while ffmpeg re-encodes a long trim), ytd downloads it once more, then fails the job with that reason instead of keeping a file that goes silent before the end. **merging** and **converting** show while ffmpeg finishes the file.
+- A new download shows **starting** with a sliding bar while yt-dlp reads the video page, then **downloading** with its progress. A trimmed download has no size until it ends, so its bar keeps sliding. If its audio comes out shorter than its video (YouTube can drop the connection while ffmpeg re-encodes a long trim), ytd downloads it once more. A second file cut the same way means the video's own audio is shorter, and it is kept; otherwise the job fails with that reason instead of passing a file that goes silent before the end. **merging** and **converting** show while ffmpeg finishes the file.
 - **pause** keeps the partial file and **resume** continues from it. **stop** cancels and deletes the partial files.
 - **search** filters the list by title, link, folder, type, date or status. Esc clears it.
 - Click a title to open its folder. The list is saved between runs.

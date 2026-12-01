@@ -3,8 +3,8 @@
 ## 4.1.6
 
 - **Trims no longer lose audio at the end:** a trim makes ffmpeg re-encode the video while it streams the audio from YouTube. On a long video this takes minutes, and YouTube could reset the audio connection partway; ffmpeg then ended the audio there, kept the video to the end, and reported success. The file went silent 20 to 60 s before its end (seen on Windows with three different ffmpeg builds). ffmpeg now reconnects and carries on where it stopped.
-- **A short trim is caught:** after a trim, ytd compares the audio and video lengths with ffprobe. If the audio ends more than a second early, ytd downloads it once more, and if it is still short the job fails with that reason (the file is kept) instead of passing as done.
-- **ytd always uses its own ffmpeg:** before, an ffmpeg already on the computer (on PATH, or Homebrew's) was used instead, so results depended on whatever build that was (one Windows machine used a 2024 snapshot). ytd now installs its own on the next start and uses it; one already installed is only a fallback while ytd's can't be installed.
+- **A short trim is caught:** after a trim, ytd compares the audio and video lengths with ffprobe (mp4, mkv and webm). If the audio ends more than a second early, ytd downloads it once more. If the second file's audio is as long as the first's, the video's own audio track is simply shorter and the file is kept. If it is still short but by a different amount, the job fails with that reason and keeps the longer file, instead of passing as done.
+- **ytd always uses its own ffmpeg:** before, an ffmpeg already on the computer (on PATH, or Homebrew's) was used instead, so results depended on whatever build that was (one Windows machine used a 2024 snapshot). ytd now installs its own on the next start, in the GUI and the CLI. Until it has, and whenever that install fails (for example offline), the installed one keeps working: the app starts with it at once and says why it is being used.
 
 ## 4.1.5
 

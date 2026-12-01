@@ -791,6 +791,9 @@ pub struct GuiApp {
     tx: Sender<WorkerCmd>,
     events: Receiver<WorkerEvent>,
     tools_state: ToolsState,
+    /// ytd's own ffmpeg is installing while a usable fallback (an ffmpeg on
+    /// PATH) already runs the app: `tools_state` stays Ready meanwhile.
+    tools_background: bool,
     url: String,
     fetch_seq: u64,
     fetch: Fetch,
@@ -902,6 +905,7 @@ impl GuiApp {
             tx,
             events,
             tools_state: ToolsState::Checking,
+            tools_background: false,
             url: String::new(),
             fetch_seq: 0,
             fetch: Fetch::Idle,
@@ -1027,6 +1031,15 @@ impl GuiApp {
             .iter()
             .map(|tool| (*tool, Arc::new(JobSnapshot::default())))
             .collect();
+        // A missing tool with a usable fallback (ffmpeg on PATH while ytd's
+        // own is not installed yet) need not hold the app: run with the
+        // fallback and install in the background.
+        let background = !is_update && tools::resolve().is_ok();
+        if background {
+            if let Ok(paths) = tools::resolve() {
+                self.tools_ready(paths, false);
+            }
+        }
         let verb = if is_update { "updating" } else { "installing" };
         for (tool, snap) in &progress {
             snap.set_status(progress::STARTING);
@@ -1037,11 +1050,21 @@ impl GuiApp {
                 Some(Arc::clone(snap)),
             );
         }
-        self.tools_state = ToolsState::Installing;
+        if background {
+            self.tools_background = true;
+        } else {
+            self.tools_state = ToolsState::Installing;
+        }
         let _ = self.tx.send(WorkerCmd::Tools {
             update: is_update,
             progress,
         });
+    }
+
+    /// An install is running, in front or in the background: a second one
+    /// would write the same files.
+    fn tools_installing(&self) -> bool {
+        matches!(self.tools_state, ToolsState::Installing) || self.tools_background
     }
 
     fn tools_ready(&mut self, paths: ToolPaths, announce: bool) {
@@ -1125,7 +1148,7 @@ impl GuiApp {
         // while this check ran, or the same tools would download twice.
         let current = self.updates_asked_at == self.tools_generation
             && !self.tools_checking
-            && !matches!(self.tools_state, ToolsState::Installing);
+            && !self.tools_installing();
         if !stale.is_empty() && current {
             self.tool_update_pending = stale;
         }
@@ -1268,10 +1291,16 @@ impl GuiApp {
                     self.tools_generation += 1;
                     self.tool_rows = None;
                     self.toasts.retain(|toast| toast.progress.is_none());
+                    let background = std::mem::take(&mut self.tools_background);
                     match result {
-                        Ok(paths) => self.tools_ready(paths, true),
+                        Ok(paths) => self.tools_ready(paths, !background),
                         Err(error) => {
-                            self.toast_fail(error.clone());
+                            // With a fallback in use, say which one runs.
+                            let fallback = tools::locate(Tool::Ffmpeg)
+                                .filter(|_| background)
+                                .map(|path| format!(" · using {} for now", path.display()))
+                                .unwrap_or_default();
+                            self.toast_fail(format!("{error}{fallback}"));
                             // An update that failed leaves the old tools in place.
                             match tools::resolve() {
                                 Ok(paths) => self.tools_ready(paths, false),
@@ -1291,7 +1320,7 @@ impl GuiApp {
                             self.tool_update_pending.clear();
                             if wanted.is_empty() {
                                 self.toast("tools are up to date");
-                            } else if matches!(self.tools_state, ToolsState::Installing) {
+                            } else if self.tools_installing() {
                                 // Two installs would write the same files.
                                 self.toast("tools are already updating");
                             } else if self.session.any_running() {
@@ -2126,7 +2155,7 @@ impl GuiApp {
                     .collect(),
             );
         }
-        let busy = self.session.any_running() || matches!(self.tools_state, ToolsState::Installing);
+        let busy = self.session.any_running() || self.tools_installing();
         let checking = self.tools_checking;
         let mut update_tools = false;
         settings_card(ui, fill, palette, |ui| {
@@ -3224,6 +3253,7 @@ impl eframe::App for GuiApp {
         // download): replace them once idle, and not while a check runs.
         if !self.tool_update_pending.is_empty()
             && matches!(self.tools_state, ToolsState::Ready)
+            && !self.tools_background
             && !self.tools_checking
             && !self.session.any_running()
         {
@@ -3272,6 +3302,7 @@ impl eframe::App for GuiApp {
             || self.restart.is_some()
             || !self.toasts.is_empty()
             || matches!(self.fetch, Fetch::Loading)
+            || self.tools_background
             || matches!(
                 self.tools_state,
                 ToolsState::Installing | ToolsState::Checking

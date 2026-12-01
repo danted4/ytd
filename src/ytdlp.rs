@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 use crate::progress::{
-    DownloadPaused, DownloadStopped, ProgressHandle, CONVERTING, DOWNLOADING, MERGING,
+    DownloadPaused, DownloadStopped, ProgressHandle, CONVERTING, DOWNLOADING, MERGING, STARTING,
 };
 use crate::request::{common_args, is_youtube_url, DownloadKind, DownloadRequest};
 use crate::tools::ToolPaths;
@@ -446,47 +446,120 @@ impl Totals {
     }
 }
 
-/// Run one download. Returns the final file. Pause and stop kill yt-dlp
-/// and come back as [`DownloadPaused`] / [`DownloadStopped`]; a later run
-/// with the same request continues from yt-dlp's `.part` files.
 /// How much shorter than the video a trimmed file's audio may be before it
 /// counts as cut off (encoders pad the two streams by a few frames).
 const SHORT_AUDIO_SLACK: f64 = 1.0;
 
-/// Download `request`. A trim is checked afterwards: if its audio ends well
-/// before its video (the audio connection dropped mid-encode and ffmpeg
-/// still exited 0), it is downloaded once more, and fails if still short.
+/// Run one download and return the final file. Pause and stop kill yt-dlp
+/// and come back as [`DownloadPaused`] / [`DownloadStopped`]; a later run
+/// with the same request continues from yt-dlp's `.part` files.
+///
+/// A trim this run wrote is checked: when its audio ends well before its
+/// video, the audio connection may have dropped while ffmpeg re-encoded
+/// (ffmpeg still exits 0). It is downloaded once more, with the first file
+/// moved aside. A second file whose audio is as long as the first (the
+/// source's own audio track is shorter) is kept; one still short by a
+/// different amount fails the job, keeping the longer of the two.
 pub async fn download(
     tools: &ToolPaths,
     request: &DownloadRequest,
     progress: &ProgressHandle,
 ) -> Result<PathBuf> {
-    let file = download_once(tools, request, progress).await?;
-    if !request.trim().is_set() {
+    let (file, fresh) = download_once(tools, request, progress).await?;
+    if !request.trim().is_set() || !fresh {
         return Ok(file);
     }
-    if audio_shortfall(tools, &file).await.is_none() {
+    let Some(first) = controlled(progress, audio_shortfall(tools, &file)).await? else {
         return Ok(file);
+    };
+    // yt-dlp skips a file that is already there, so move this one aside
+    // (next to it: the job's partial folder is emptied after each run); it
+    // comes back if the second attempt does not finish.
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let aside = file.with_file_name(format!(".{name}.ytd-first"));
+    std::fs::rename(&file, &aside)
+        .with_context(|| format!("failed to move {} aside", file.display()))?;
+    let restore = |aside: &Path| {
+        if !file.exists() {
+            let _ = std::fs::rename(aside, &file);
+        }
+    };
+    progress.set_status(STARTING);
+    progress.set_position(0);
+    progress.set_length(0);
+    let (second_file, _) = match download_once(tools, request, progress).await {
+        Ok(done) => done,
+        Err(error) => {
+            restore(&aside);
+            return Err(error);
+        }
+    };
+    let second = match controlled(progress, audio_shortfall(tools, &second_file)).await {
+        Ok(second) => second,
+        Err(error) => {
+            let _ = std::fs::remove_file(&aside);
+            return Err(error);
+        }
+    };
+    let Some(second) = second else {
+        let _ = std::fs::remove_file(&aside);
+        return Ok(second_file);
+    };
+    // A source whose audio track is shorter than its video gives the same
+    // file twice; a dropped connection cuts at a different point each time.
+    if (first.audio - second.audio).abs() <= SHORT_AUDIO_SLACK {
+        let _ = std::fs::remove_file(&aside);
+        return Ok(second_file);
     }
-    // yt-dlp skips a file that is already there: remove it to fetch again.
-    tokio::fs::remove_file(&file)
-        .await
-        .with_context(|| format!("failed to remove {}", file.display()))?;
-    let file = download_once(tools, request, progress).await?;
-    match audio_shortfall(tools, &file).await {
-        None => Ok(file),
-        Some(gap) => bail!(
-            "the trimmed file's audio stops {gap:.0} s before its video, twice: the connection to YouTube dropped while ffmpeg re-encoded. The file was kept as {}. Try again, or trim a shorter part.",
-            file.display()
-        ),
+    if first.audio > second.audio {
+        let _ = std::fs::remove_file(&second_file);
+        restore(&aside);
+    } else {
+        let _ = std::fs::remove_file(&aside);
+    }
+    let gap = first.gap().min(second.gap());
+    bail!(
+        "the trimmed file's audio stops {gap:.0} s before its video, at a different point on each of two tries: the connection to YouTube likely dropped while ffmpeg re-encoded. The longer file was kept as {}. Try again, or trim a shorter part.",
+        file.display()
+    )
+}
+
+/// Run `work`, but give up when the job is paused or stopped meanwhile.
+async fn controlled<T>(
+    progress: &ProgressHandle,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T> {
+    tokio::pin!(work);
+    let mut ticker = tokio::time::interval(Duration::from_millis(150));
+    loop {
+        tokio::select! {
+            value = &mut work => return Ok(value),
+            _ = ticker.tick() => progress.check_control()?,
+        }
     }
 }
 
-/// Seconds by which `file`'s audio ends before its video, when that is more
-/// than [`SHORT_AUDIO_SLACK`]. `None` when it is fine, the file has no audio
-/// or no video, or ffprobe can't tell (a check that can't run never fails
-/// a download).
-async fn audio_shortfall(tools: &ToolPaths, file: &Path) -> Option<f64> {
+/// A trimmed file whose audio ends before its video.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shortfall {
+    video: f64,
+    audio: f64,
+}
+
+impl Shortfall {
+    fn gap(&self) -> f64 {
+        self.video - self.audio
+    }
+}
+
+/// The lengths of `file`'s video and audio when the audio ends more than
+/// [`SHORT_AUDIO_SLACK`] before the video. `None` when it is fine, the file
+/// has no audio or no video, or ffprobe can't tell (a check that can't run
+/// never fails a download).
+async fn audio_shortfall(tools: &ToolPaths, file: &Path) -> Option<Shortfall> {
     let ffprobe = tools
         .ffmpeg_dir()
         .join(crate::tools::exe_for(std::env::consts::OS, "ffprobe"));
@@ -495,9 +568,9 @@ async fn audio_shortfall(tools: &ToolPaths, file: &Path) -> Option<f64> {
         "-v",
         "error",
         "-show_entries",
-        "stream=codec_type,duration",
+        "stream=codec_type,duration:stream_tags=DURATION",
         "-of",
-        "csv=p=0",
+        "json",
     ])
     .arg(file)
     .stdin(Stdio::null())
@@ -518,27 +591,66 @@ async fn audio_shortfall(tools: &ToolPaths, file: &Path) -> Option<f64> {
     shortfall(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// [`audio_shortfall`] on ffprobe's `csv=p=0` lines ("video,870.000000").
-fn shortfall(probe: &str) -> Option<f64> {
+/// [`audio_shortfall`] on ffprobe's JSON. mp4 has a per-stream `duration`;
+/// mkv and webm only a `DURATION` tag ("00:14:30.000000000").
+fn shortfall(probe: &str) -> Option<Shortfall> {
+    #[derive(Deserialize)]
+    struct Probe {
+        #[serde(default)]
+        streams: Vec<Stream>,
+    }
+    #[derive(Deserialize)]
+    struct Stream {
+        codec_type: Option<String>,
+        duration: Option<String>,
+        #[serde(default)]
+        tags: BTreeMap<String, String>,
+    }
+    let probe: Probe = serde_json::from_str(probe).ok()?;
     let longest = |kind: &str| {
         probe
-            .lines()
-            .filter_map(|line| line.trim().split_once(','))
-            .filter(|(codec_type, _)| *codec_type == kind)
-            .filter_map(|(_, duration)| duration.trim().parse::<f64>().ok())
+            .streams
+            .iter()
+            .filter(|stream| stream.codec_type.as_deref() == Some(kind))
+            .filter_map(|stream| {
+                let tag = stream
+                    .tags
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case("duration"))
+                    .and_then(|(_, value)| clock_seconds(value));
+                stream
+                    .duration
+                    .as_deref()
+                    .and_then(|d| d.parse::<f64>().ok())
+                    .or(tag)
+            })
             .fold(None, |best: Option<f64>, d| {
                 Some(best.map_or(d, |b| b.max(d)))
             })
     };
-    let gap = longest("video")? - longest("audio")?;
-    (gap > SHORT_AUDIO_SLACK).then_some(gap)
+    let found = Shortfall {
+        video: longest("video")?,
+        audio: longest("audio")?,
+    };
+    (found.gap() > SHORT_AUDIO_SLACK).then_some(found)
 }
 
+/// "00:14:30.000000000" (h:mm:ss.frac) in seconds.
+fn clock_seconds(value: &str) -> Option<f64> {
+    let mut seconds = 0.0;
+    for part in value.trim().split(':') {
+        seconds = seconds * 60.0 + part.parse::<f64>().ok()?;
+    }
+    seconds.is_finite().then_some(seconds)
+}
+
+/// One yt-dlp run: the final file, and whether this run wrote it (`false`
+/// when yt-dlp found it already downloaded and skipped it).
 async fn download_once(
     tools: &ToolPaths,
     request: &DownloadRequest,
     progress: &ProgressHandle,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, bool)> {
     if tokio::fs::metadata(&request.dir)
         .await
         .is_ok_and(|meta| !meta.is_dir())
@@ -579,6 +691,7 @@ async fn download_once(
     let mut started = false;
     let mut totals = Totals::default();
     let mut file: Option<PathBuf> = None;
+    let mut reused = false;
     let mut ticker = tokio::time::interval(Duration::from_millis(150));
     while out_open || err_reader.is_some() {
         let line = tokio::select! {
@@ -637,6 +750,9 @@ async fn download_once(
                 continue;
             }
         };
+        if line.contains("has already been downloaded") {
+            reused = true;
+        }
         let parsed = parse_line(&line);
         if let Some(status) = status_for(&parsed, started) {
             started = true;
@@ -669,7 +785,7 @@ async fn download_once(
     // The final file has been moved out; drop the job's (now empty) folder.
     let request = request.clone();
     let _ = tokio::task::spawn_blocking(move || remove_partials(&request)).await;
-    Ok(file)
+    Ok((file, !reused))
 }
 
 /// A stopped download is abandoned: delete its partial files (a paused one
@@ -722,17 +838,52 @@ mod tests {
     }
 
     #[test]
-    fn short_audio_is_found_from_ffprobe_lines() {
+    fn short_audio_is_found_from_ffprobe_json() {
+        let probe = |video: &str, audio: &str| {
+            format!(
+                r#"{{"streams":[{{"codec_type":"video",{video}}},{{"codec_type":"audio",{audio}}}]}}"#
+            )
+        };
         // The Windows reproduction: audio 812.97 s against 870 s of video.
-        let gap = shortfall("video,870.000000\naudio,812.971995\n").unwrap();
-        assert!((gap - 57.03).abs() < 0.01);
+        let found = shortfall(&probe(
+            r#""duration":"870.000000""#,
+            r#""duration":"812.971995""#,
+        ))
+        .unwrap();
+        assert!((found.gap() - 57.03).abs() < 0.01);
         // Encoder padding is not a cut.
-        assert_eq!(shortfall("video,870.000000\naudio,870.009796\n"), None);
-        assert_eq!(shortfall("video,870.0\naudio,869.5\n"), None);
-        // No audio (VIDEO), no video (MP3) or no durations: nothing to compare.
-        assert_eq!(shortfall("video,870.000000\n"), None);
-        assert_eq!(shortfall("audio,812.0\n"), None);
-        assert_eq!(shortfall("video,N/A\naudio,N/A\n"), None);
+        assert_eq!(
+            shortfall(&probe(
+                r#""duration":"870.000000""#,
+                r#""duration":"870.009796""#
+            )),
+            None
+        );
+        assert_eq!(
+            shortfall(&probe(r#""duration":"870.0""#, r#""duration":"869.5""#)),
+            None
+        );
+        // mkv/webm: no per-stream duration, only the DURATION tag.
+        let found = shortfall(&probe(
+            r#""tags":{"DURATION":"00:14:30.000000000"}"#,
+            r#""tags":{"DURATION":"00:14:00.500000000"}"#,
+        ))
+        .unwrap();
+        assert!((found.gap() - 29.5).abs() < 0.001);
+        // No audio (VIDEO), no video (MP3) or no lengths: nothing to compare.
+        assert_eq!(
+            shortfall(r#"{"streams":[{"codec_type":"video","duration":"870"}]}"#),
+            None
+        );
+        assert_eq!(
+            shortfall(r#"{"streams":[{"codec_type":"audio","duration":"812"}]}"#),
+            None
+        );
+        assert_eq!(
+            shortfall(&probe(r#""duration":"N/A""#, r#""duration":"N/A""#)),
+            None
+        );
+        assert_eq!(shortfall("not json"), None);
     }
 
     #[test]

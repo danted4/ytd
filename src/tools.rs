@@ -149,10 +149,10 @@ pub fn resolve() -> Result<ToolPaths> {
     }
 }
 
-/// Put before a failed ffmpeg install's cause on macOS: Homebrew's ffmpeg
-/// also works.
+/// Put before a failed ffmpeg install's cause on macOS: a Homebrew ffmpeg
+/// is used as a fallback until ytd's own installs.
 const MACOS_FFMPEG_HINT: &str =
-    "could not install ffmpeg (you can also run `brew install ffmpeg` and retry)";
+    "could not install ytd's ffmpeg (meanwhile, a Homebrew one from `brew install ffmpeg` works as a fallback)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Archive {
@@ -360,11 +360,11 @@ async fn needing_update_with(client: &reqwest::Client, github: &Github) -> Resul
     for tool in managed() {
         let record = config.tools.get(tool.key());
         let needed = match (record, plan(tool)) {
-            // managed() only lists a tool that is found when it is in our
-            // folder, so all of its files must be there.
+            // A managed tool counts as current only when it is in our folder
+            // with all of its files (a PATH copy of a `wants_own` tool, or a
+            // missing ffprobe, means install ours).
             (Some(record), Some(plan))
-                if locate(tool).is_some()
-                    && plan.members.iter().all(|member| dir.join(member).is_file()) =>
+                if plan.members.iter().all(|member| dir.join(member).is_file()) =>
             {
                 match latest_release(client, github, plan.repo).await {
                     Ok(release) => is_stale(tool, &record.version, &release.version()),
@@ -495,7 +495,9 @@ pub async fn install(tool: Tool, progress: &ProgressHandle) -> Result<String> {
 }
 
 /// Install every missing tool, in order. A tool that fails to install does
-/// not stop the others.
+/// not stop the others, and any failure is returned as the error even when
+/// a fallback (an ffmpeg on PATH) would let [`resolve`] succeed: callers say
+/// so and then use [`resolve`].
 pub async fn install_missing(progress_for: impl Fn(Tool) -> ProgressHandle) -> Result<ToolPaths> {
     let mut errors = Vec::new();
     for tool in missing() {
@@ -508,11 +510,10 @@ pub async fn install_missing(progress_for: impl Fn(Tool) -> ProgressHandle) -> R
             }
         }
     }
-    match resolve() {
-        Ok(paths) => Ok(paths),
-        Err(_) if !errors.is_empty() => bail!("{}", errors.join("; ")),
-        Err(error) => Err(error),
+    if !errors.is_empty() {
+        bail!("{}", errors.join("; "));
     }
+    resolve()
 }
 
 /// The tools [`update_all`] touches: ours, missing or wanted as our own
@@ -527,9 +528,9 @@ pub fn managed() -> Vec<Tool> {
         .collect()
 }
 
-/// Re-install every tool ytd manages (those in our `tools/` folder, plus any
-/// that are missing), whatever their version: `ytd tools update --force`.
-/// Tools found on PATH are the user's to update.
+/// Re-install every tool ytd manages (those in our `tools/` folder, any that
+/// are missing, and ffmpeg), whatever their version: `ytd tools update
+/// --force`. A yt-dlp or deno found on PATH is the user's to update.
 pub async fn update_all(progress_for: impl Fn(Tool) -> ProgressHandle) -> Result<ToolPaths> {
     update_tools(&managed(), progress_for).await
 }
