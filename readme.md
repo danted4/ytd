@@ -160,7 +160,7 @@ Top bar:
 - A tick means the tools are ready.
 - **auto-update** (off by default) keeps ytd and its tools current from GitHub Releases. A new version downloads with a progress toast, then a banner offers **restart now** (running downloads are paused and come back paused) or **later** (it runs from the next start).
 - The cog opens the settings page; the title goes back to the downloads. Settings has four tabs:
-  - **appearance**: colour theme, and on macOS the **window tint** (how strongly the theme colour sits on the frosted window; 70% by default, locked at 100% in fullscreen)
+  - **appearance**: colour theme, and on macOS the **window tint** (how strongly the theme colour sits on the frosted window; locked at 100% in fullscreen)
   - **downloads**: downloads at once
   - **YouTube sign-in**: see below
   - **updates**: auto-update, tool versions, **update tools** and **open tools folder**. **update tools** asks GitHub when you press it and downloads only the tools that are missing (a missing ffprobe counts) or behind their latest release; otherwise it says they are up to date. On Windows and Linux, ffmpeg counts as behind once its build is 30 days old, because its publisher releases a new one every day. To repair a tool that is damaged, delete it in **open tools folder** and press **update tools**, or run `ytd tools update --force`.

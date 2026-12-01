@@ -5,7 +5,6 @@
 - **The link moves into the preview:** once a video's preview shows, its link is shown in the tile and the link box empties for the next one. A long link keeps both ends, cut to the tile's width; hover shows the whole link and a click copies it. A link typed while the preview loaded is kept.
 - **The preview stays while you fetch the next link:** it stays until the next preview replaces it, or you add it to the queue or dismiss it. A next link that fails, or isn't a link, shows its error above the preview. **×** and Esc clear the box and cancel a fetch, but keep the preview.
 - **add to queue** and **dismiss** look like buttons: each has its own background and a border that lights up on hover, **add to queue** in the theme colour. Before, they shared the tile's background and read as plain text.
-- **Window tint defaults to 70%** on macOS (was 60%), in settings → appearance. New installs start at 70%; an install that has already saved a tint (any settings change saves it) keeps that tint.
 
 ## 4.1.4
 
