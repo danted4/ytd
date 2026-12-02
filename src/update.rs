@@ -294,7 +294,7 @@ fn refresh_installed_app(exe: &Path, tag: &str) -> Result<()> {
     stamp_app_bundle(&app, tag)?;
     #[cfg(target_os = "macos")]
     {
-        let status = std::process::Command::new("codesign")
+        let status = std::process::Command::new("/usr/bin/codesign")
             .args(["--force", "--deep", "-s", "-"])
             .arg(&app)
             .status()
@@ -357,7 +357,7 @@ pub fn relaunch() -> Result<()> {
 /// When `codesign` itself cannot run, the check is skipped.
 #[cfg(target_os = "macos")]
 fn verify_signature(path: &Path) -> Result<()> {
-    let output = std::process::Command::new("codesign")
+    let output = std::process::Command::new("/usr/bin/codesign")
         .args(["--verify", "--strict"])
         .arg(path)
         .stdin(std::process::Stdio::null())
