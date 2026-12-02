@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.1.8
+
+- **ffmpeg installs on Windows and Linux at any time of day:** ytd took ffmpeg from the newest BtbN/FFmpeg-Builds release. Each daily build there first publishes a dated `autobuild-…` release and refreshes the rolling `latest` release an hour or more later; in between, the install failed with "release autobuild-… has no ffmpeg-master-latest-win64-gpl.zip" and ytd kept using the ffmpeg already on the computer. ytd now asks for the `latest` release by its tag, the only one with those file names.
+
 ## 4.1.7
 
 - **restart now restarts in place on macOS:** after an update, ytd started the new version as a second app and then quit, so a second ytd icon appeared in the Dock for a moment. The new version now replaces the running process, as torrenter does, and keeps the same icon. Windows and Linux still start a new process and exit. Before restarting, ytd checks the new version's signature; if it does not verify, or a download has not stopped in time, **restart now** says so and the paused downloads resume instead.

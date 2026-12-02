@@ -172,6 +172,8 @@ enum Sums {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Plan {
     repo: &'static str,
+    /// The release tag to install from; `None` is the repo's newest release.
+    tag: Option<&'static str>,
     asset: String,
     sums: Sums,
     archive: Archive,
@@ -196,6 +198,7 @@ fn plan_for(tool: Tool, os: &str, arch: &str) -> Option<Plan> {
             };
             Some(Plan {
                 repo: "yt-dlp/yt-dlp",
+                tag: None,
                 asset: asset.to_string(),
                 sums: Sums::Combined("SHA2-256SUMS"),
                 archive: Archive::Raw,
@@ -208,6 +211,7 @@ fn plan_for(tool: Tool, os: &str, arch: &str) -> Option<Plan> {
         // `<ffmpeg version>-<build>` and carry SHA256SUMS.
         Tool::Ffmpeg if os == "macos" => Some(Plan {
             repo: "danted4/ffmpeg-macos",
+            tag: None,
             asset: format!(
                 "ffmpeg-{}-apple-darwin.zip",
                 if arm { "aarch64" } else { "x86_64" }
@@ -225,8 +229,13 @@ fn plan_for(tool: Tool, os: &str, arch: &str) -> Option<Plan> {
                 ("linux", true) => ("ffmpeg-master-latest-linuxarm64-gpl.tar.xz", Archive::TarXz),
                 _ => return None,
             };
+            // The `master-latest` names exist only in the rolling `latest`
+            // release. Each daily build first publishes a dated
+            // `autobuild-*` release, which is the repo's newest for an hour
+            // or more before `latest` is refreshed, so ask for the tag.
             Some(Plan {
                 repo: "FFmpeg-Builds/FFmpeg-Builds",
+                tag: Some("latest"),
                 asset: asset.to_string(),
                 sums: Sums::Combined("checksums.sha256"),
                 archive,
@@ -246,6 +255,7 @@ fn plan_for(tool: Tool, os: &str, arch: &str) -> Option<Plan> {
             };
             Some(Plan {
                 repo: "denoland/deno",
+                tag: None,
                 asset: format!("deno-{target}.zip"),
                 sums: Sums::Sidecar,
                 archive: Archive::Zip,
@@ -311,8 +321,23 @@ pub(crate) async fn latest_release(
     github: &Github,
     repo: &str,
 ) -> Result<Release> {
+    fetch_release(client, github, repo, "latest").await
+}
+
+/// The release a plan installs from: its tag, or the newest release.
+async fn plan_release(client: &reqwest::Client, github: &Github, plan: &Plan) -> Result<Release> {
+    fetch_release(client, github, plan.repo, &plan.release_path()).await
+}
+
+/// `GET /repos/<repo>/releases/<which>` (`latest` or `tags/<tag>`).
+async fn fetch_release(
+    client: &reqwest::Client,
+    github: &Github,
+    repo: &str,
+    which: &str,
+) -> Result<Release> {
     client
-        .get(format!("{}/repos/{}/releases/latest", github.api, repo))
+        .get(format!("{}/repos/{}/releases/{}", github.api, repo, which))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -321,6 +346,16 @@ pub(crate) async fn latest_release(
         .json()
         .await
         .context("unexpected release metadata")
+}
+
+impl Plan {
+    /// The path under `/repos/<repo>/releases/` that names this plan's release.
+    fn release_path(&self) -> String {
+        match self.tag {
+            Some(tag) => format!("tags/{tag}"),
+            None => "latest".into(),
+        }
+    }
 }
 
 /// Tools ytd installed whose publisher has a newer release than the one
@@ -334,7 +369,7 @@ pub async fn outdated() -> Result<Vec<Tool>> {
         let (Some(plan), Some(record)) = (plan(tool), config.tools.get(tool.key())) else {
             continue;
         };
-        let release = latest_release(&client, &github, plan.repo).await?;
+        let release = plan_release(&client, &github, &plan).await?;
         if is_stale(tool, &record.version, &release.version()) {
             stale.push(tool);
         }
@@ -366,7 +401,7 @@ async fn needing_update_with(client: &reqwest::Client, github: &Github) -> Resul
             (Some(record), Some(plan))
                 if plan.members.iter().all(|member| dir.join(member).is_file()) =>
             {
-                match latest_release(client, github, plan.repo).await {
+                match plan_release(client, github, &plan).await {
                     Ok(release) => is_stale(tool, &record.version, &release.version()),
                     Err(_) => true,
                 }
@@ -573,7 +608,7 @@ async fn install_with(
     progress: &ProgressHandle,
 ) -> Result<String> {
     progress.set_status(DOWNLOADING);
-    let release = latest_release(client, github, plan.repo).await?;
+    let release = plan_release(client, github, plan).await?;
     let asset_url = release
         .asset_url(&plan.asset)
         .with_context(|| format!("release {} has no {}", release.tag_name, plan.asset))?
@@ -893,6 +928,27 @@ mod tests {
             plan_for(Tool::Ffmpeg, "linux", "x86_64").unwrap().archive,
             Archive::TarXz
         );
+        for (os, arch) in [
+            ("windows", "x86_64"),
+            ("windows", "aarch64"),
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+        ] {
+            let plan = plan_for(Tool::Ffmpeg, os, arch).unwrap();
+            assert_eq!(plan.release_path(), "tags/latest", "{os} {arch}");
+        }
+        assert_eq!(
+            plan_for(Tool::Ffmpeg, "macos", "aarch64")
+                .unwrap()
+                .release_path(),
+            "latest"
+        );
+        assert_eq!(
+            plan_for(Tool::YtDlp, "windows", "x86_64")
+                .unwrap()
+                .release_path(),
+            "latest"
+        );
         for (arch, asset) in [
             ("aarch64", "ffmpeg-aarch64-apple-darwin.zip"),
             ("x86_64", "ffmpeg-x86_64-apple-darwin.zip"),
@@ -960,6 +1016,66 @@ mod tests {
         .is_err());
     }
 
+    /// FFmpeg-Builds' newest release is a dated `autobuild-*` for an hour
+    /// or more each day, without the `master-latest` names: a plan with a
+    /// tag installs from that tag instead.
+    #[tokio::test]
+    async fn a_tagged_plan_ignores_a_newer_dated_release() {
+        let bytes = b"ffmpeg-bytes".to_vec();
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/o/ff/releases/download/latest/ffmpeg".to_string(),
+            bytes.clone(),
+        );
+        routes.insert(
+            "/o/ff/releases/download/latest/ffmpeg.sha256sum".to_string(),
+            format!("{}  ffmpeg", sha_hex(&bytes)).into_bytes(),
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let base = format!("http://127.0.0.1:{port}");
+        routes.insert(
+            "/repos/o/ff/releases/latest".to_string(),
+            release_json(
+                &base,
+                "o/ff",
+                "autobuild-2026-12-02-15-56",
+                &["ffmpeg-N-1-win64-gpl.zip"],
+            ),
+        );
+        routes.insert(
+            "/repos/o/ff/releases/tags/latest".to_string(),
+            release_json(&base, "o/ff", "latest", &["ffmpeg", "ffmpeg.sha256sum"]),
+        );
+        serve_on(port, routes).await;
+        let github = Github {
+            api: base.clone(),
+            web: base,
+        };
+        let plan = Plan {
+            repo: "o/ff",
+            tag: Some("latest"),
+            asset: "ffmpeg".into(),
+            sums: Sums::Sidecar,
+            archive: Archive::Raw,
+            members: vec!["ffmpeg".into()],
+            max_bytes: MB,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let version = install_with(
+            &http_client().unwrap(),
+            &github,
+            &plan,
+            dir.path(),
+            &ProgressHandle::Hidden,
+        )
+        .await
+        .unwrap();
+        assert_eq!(version, "2026-11-24", "the rolling tag's publish date");
+        assert_eq!(std::fs::read(dir.path().join("ffmpeg")).unwrap(), bytes);
+    }
+
     fn sha_hex(bytes: &[u8]) -> String {
         format!("{:x}", Sha256::digest(bytes))
     }
@@ -985,6 +1101,7 @@ mod tests {
     fn raw_plan() -> Plan {
         Plan {
             repo: "o/tool",
+            tag: None,
             asset: "tool-bin".into(),
             sums: Sums::Combined("SUMS"),
             archive: Archive::Raw,
@@ -1174,6 +1291,7 @@ mod tests {
         };
         let plan = Plan {
             repo: "o/ff",
+            tag: None,
             asset: "ff.zip".into(),
             sums: Sums::Sidecar,
             archive: Archive::Zip,
@@ -1250,10 +1368,10 @@ mod tests {
         let routes = Tool::ALL
             .into_iter()
             .map(|tool| {
-                let repo = plan(tool).unwrap().repo;
+                let plan = plan(tool).unwrap();
                 (
-                    format!("/repos/{repo}/releases/latest"),
-                    release_json(&base, repo, "v2", &[]),
+                    format!("/repos/{}/releases/{}", plan.repo, plan.release_path()),
+                    release_json(&base, plan.repo, "v2", &[]),
                 )
             })
             .collect();
@@ -1305,10 +1423,10 @@ mod tests {
         let routes = [Tool::Ffmpeg, Tool::Deno]
             .into_iter()
             .map(|tool| {
-                let repo = plan(tool).unwrap().repo;
+                let plan = plan(tool).unwrap();
                 (
-                    format!("/repos/{repo}/releases/latest"),
-                    release_json(&base, repo, "v2", &[]),
+                    format!("/repos/{}/releases/{}", plan.repo, plan.release_path()),
+                    release_json(&base, plan.repo, "v2", &[]),
                 )
             })
             .collect();

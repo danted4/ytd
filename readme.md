@@ -60,7 +60,7 @@ Screenshots use Blender Studio's open movies (Creative Commons).
 ## Prerequisite
 
 - **Nothing to install.** On first run ytd downloads yt-dlp, ffmpeg and deno (the JavaScript runtime yt-dlp uses for YouTube) into its own folder. Each file is checked against its publisher's SHA-256 checksums.
-- **ffmpeg is always ytd's own:** ytd installs its own ffmpeg even if one is already installed (on PATH, or from `brew install ffmpeg`), so every computer merges and trims with the same build. On macOS it comes from ytd's static build ([danted4/ffmpeg-macos](https://github.com/danted4/ffmpeg-macos), GPL); on Windows and Linux from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds). An ffmpeg already installed is used only until ytd's own is installed, or while that install fails (for example offline), and ytd says so.
+- **ffmpeg is always ytd's own:** ytd installs its own ffmpeg even if one is already installed (on PATH, or from `brew install ffmpeg`), so every computer merges and trims with the same build. On macOS it comes from ytd's static build ([danted4/ffmpeg-macos](https://github.com/danted4/ffmpeg-macos), GPL); on Windows and Linux from the rolling `latest` release of [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds). An ffmpeg already installed is used only until ytd's own is installed, or while that install fails (for example offline), and ytd says so.
 
 ## Windows
 
