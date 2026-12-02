@@ -323,13 +323,13 @@ fn without_linux_deleted_marker(path: &Path) -> PathBuf {
 
 /// Start the installed (new) binary, as torrenter does. The caller stops
 /// downloads and saves state first. On macOS the new binary replaces this
-/// process (exec), so it keeps its PID, window slot and Dock icon: a
-/// `.app` restarts in place instead of a second icon appearing while the
-/// old one quits. Rust opens every file close-on-exec, and AppKit's and the
-/// window server's connections end with the old image. On Linux exec would
-/// keep the Wayland, X11 and GL descriptors and often a `(deleted)` path,
-/// and on Windows there is no exec, so both start a new process and exit.
-/// Returns only on failure.
+/// process (exec), so it keeps its PID and Dock icon: a `.app` restarts in
+/// place instead of a second icon appearing while the old one quits. Its
+/// signature is checked first, because once exec has replaced the image a
+/// binary macOS refuses to run can no longer report back. On Linux exec
+/// would keep the Wayland, X11 and GL descriptors and often a `(deleted)`
+/// path, and on Windows there is no exec, so both start a new process and
+/// exit. Returns only on failure.
 pub fn relaunch() -> Result<()> {
     let exe = std::env::current_exe().context("cannot find the running executable")?;
     let exe = without_linux_deleted_marker(&exe);
@@ -337,6 +337,8 @@ pub fn relaunch() -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::process::CommandExt;
+        verify_signature(enclosing_app_bundle(&exe).as_deref().unwrap_or(&exe))?;
+        close_on_exec_above_stderr();
         let error = std::process::Command::new(&exe).args(args).exec();
         Err(error).with_context(|| format!("failed to relaunch {}", exe.display()))
     }
@@ -347,6 +349,50 @@ pub fn relaunch() -> Result<()> {
             .spawn()
             .with_context(|| format!("failed to relaunch {}", exe.display()))?;
         std::process::exit(0);
+    }
+}
+
+/// Refuse to exec a binary (or `.app`) whose signature does not verify:
+/// Apple Silicon kills it on launch, after this process is already gone.
+/// When `codesign` itself cannot run, the check is skipped.
+#[cfg(target_os = "macos")]
+fn verify_signature(path: &Path) -> Result<()> {
+    let output = std::process::Command::new("codesign")
+        .args(["--verify", "--strict"])
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .output();
+    match output {
+        Ok(output) if !output.status.success() => bail!(
+            "the new version's signature does not verify ({}); download it from \
+             github.com/{REPO}/releases",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Descriptors that AppKit, GL drivers or fonts opened without
+/// close-on-exec would pile up in the process across in-place restarts;
+/// mark every one above stderr before exec.
+#[cfg(target_os = "macos")]
+fn close_on_exec_above_stderr() {
+    let Ok(dir) = std::fs::read_dir("/dev/fd") else {
+        return;
+    };
+    let fds: Vec<libc::c_int> = dir
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|&fd| fd > 2)
+        .collect();
+    for fd in fds {
+        // SAFETY: fcntl on a descriptor number only reads or sets its flags;
+        // one that closed meanwhile (the /dev/fd listing's own) returns EBADF.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 {
+                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
+        }
     }
 }
 
@@ -482,6 +528,36 @@ mod tests {
             assert!(name.starts_with("ytd-gui-"));
             assert_eq!(name.ends_with(".exe"), cfg!(windows));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn descriptors_are_marked_close_on_exec() {
+        let file = std::fs::File::open("Cargo.toml").unwrap();
+        // SAFETY: dup and fcntl on a descriptor this test owns.
+        let fd = unsafe { libc::dup(std::os::fd::AsRawFd::as_raw_fd(&file)) };
+        assert!(fd > 2);
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
+            0
+        );
+        close_on_exec_above_stderr();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        unsafe { libc::close(fd) };
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn signatures_are_checked_before_exec() {
+        assert!(verify_signature(Path::new("/usr/bin/true")).is_ok());
+        let dir = std::env::temp_dir().join(format!("ytd-verify-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let unsigned = dir.join("ytd-gui");
+        std::fs::write(&unsigned, "#!/bin/sh\n").unwrap();
+        let result = verify_signature(&unsigned);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_err());
     }
 
     #[test]
