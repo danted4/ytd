@@ -172,7 +172,9 @@ enum Sums {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Plan {
     repo: &'static str,
-    /// The release tag to install from; `None` is the repo's newest release.
+    /// A rolling release tag to install from, republished in place (its
+    /// version is then the publish date); `None` is the repo's newest
+    /// release.
     tag: Option<&'static str>,
     asset: String,
     sums: Sums,
@@ -370,7 +372,7 @@ pub async fn outdated() -> Result<Vec<Tool>> {
             continue;
         };
         let release = plan_release(&client, &github, &plan).await?;
-        if is_stale(tool, &record.version, &release.version()) {
+        if is_stale(tool, &record.version, &release.version_for(&plan)) {
             stale.push(tool);
         }
     }
@@ -402,7 +404,7 @@ async fn needing_update_with(client: &reqwest::Client, github: &Github) -> Resul
                 if plan.members.iter().all(|member| dir.join(member).is_file()) =>
             {
                 match plan_release(client, github, &plan).await {
-                    Ok(release) => is_stale(tool, &record.version, &release.version()),
+                    Ok(release) => is_stale(tool, &record.version, &release.version_for(&plan)),
                     Err(_) => true,
                 }
             }
@@ -456,9 +458,10 @@ impl Release {
             .map(|asset| asset.browser_download_url.as_str())
     }
 
-    /// The rolling `latest` tag of the ffmpeg builds: use the publish date.
-    fn version(&self) -> String {
-        if self.tag_name == "latest" {
+    /// A plan's rolling tag is republished in place, so its version is the
+    /// publish date; any other release is its tag.
+    fn version_for(&self, plan: &Plan) -> String {
+        if plan.tag.is_some() {
             if let Some(date) = self.published_at.as_deref().and_then(|d| d.get(..10)) {
                 return date.to_string();
             }
@@ -600,7 +603,46 @@ pub(crate) fn pinned(github: &Github, repo: &str, url: &str) -> Result<()> {
     Ok(())
 }
 
+/// A release whose assets did not fit together: one is missing, or the
+/// download does not match its checksum. A rolling tag re-uploads its
+/// assets one after another (about 20 s apart), so this can be a release
+/// caught mid-refresh.
+#[derive(Debug)]
+struct Republishing(String);
+
+impl std::fmt::Display for Republishing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Republishing {}
+
+/// How long to wait before reading a rolling release again.
+#[cfg(not(test))]
+const REPUBLISH_WAIT: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const REPUBLISH_WAIT: Duration = Duration::from_millis(20);
+
+/// Install a plan. A plan with a rolling tag whose release was caught
+/// mid-refresh is read and installed once more after [`REPUBLISH_WAIT`].
 async fn install_with(
+    client: &reqwest::Client,
+    github: &Github,
+    plan: &Plan,
+    dir: &Path,
+    progress: &ProgressHandle,
+) -> Result<String> {
+    match install_once(client, github, plan, dir, progress).await {
+        Err(error) if plan.tag.is_some() && error.is::<Republishing>() => {
+            tokio::time::sleep(REPUBLISH_WAIT).await;
+            install_once(client, github, plan, dir, progress).await
+        }
+        result => result,
+    }
+}
+
+async fn install_once(
     client: &reqwest::Client,
     github: &Github,
     plan: &Plan,
@@ -609,9 +651,10 @@ async fn install_with(
 ) -> Result<String> {
     progress.set_status(DOWNLOADING);
     let release = plan_release(client, github, plan).await?;
+    let missing = |name: &str| Republishing(format!("release {} has no {name}", release.tag_name));
     let asset_url = release
         .asset_url(&plan.asset)
-        .with_context(|| format!("release {} has no {}", release.tag_name, plan.asset))?
+        .ok_or_else(|| missing(&plan.asset))?
         .to_string();
     pinned(github, plan.repo, &asset_url)?;
     let sums_name = match &plan.sums {
@@ -620,12 +663,12 @@ async fn install_with(
     };
     let sums_url = release
         .asset_url(&sums_name)
-        .with_context(|| format!("release {} has no {sums_name}", release.tag_name))?
+        .ok_or_else(|| missing(&sums_name))?
         .to_string();
     pinned(github, plan.repo, &sums_url)?;
     let sums = fetch_text(client, &sums_url, MB).await?;
     let expected = parse_sums(&sums, &plan.asset)
-        .with_context(|| format!("no checksum for {} in {sums_name}", plan.asset))?;
+        .ok_or_else(|| Republishing(format!("no checksum for {} in {sums_name}", plan.asset)))?;
 
     tokio::fs::create_dir_all(dir)
         .await
@@ -636,7 +679,7 @@ async fn install_with(
         progress.set_status(VERIFYING);
         let actual = sha256_file(&download).await?;
         if !actual.eq_ignore_ascii_case(&expected) {
-            bail!("checksum mismatch for {}", plan.asset);
+            return Err(Republishing(format!("checksum mismatch for {}", plan.asset)).into());
         }
         progress.set_status(EXTRACTING);
         let plan = plan.clone();
@@ -645,12 +688,12 @@ async fn install_with(
         tokio::task::spawn_blocking(move || place(&plan, &download, &dir))
             .await
             .context("extract task failed")??;
-        Ok(())
+        anyhow::Ok(())
     }
     .await;
     let _ = tokio::fs::remove_file(&download).await;
     result?;
-    Ok(release.version())
+    Ok(release.version_for(plan))
 }
 
 pub(crate) async fn fetch_text(client: &reqwest::Client, url: &str, max: u64) -> Result<String> {
@@ -1031,10 +1074,7 @@ mod tests {
             "/o/ff/releases/download/latest/ffmpeg.sha256sum".to_string(),
             format!("{}  ffmpeg", sha_hex(&bytes)).into_bytes(),
         );
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let base = format!("http://127.0.0.1:{port}");
+        let (listener, base) = bind().await;
         routes.insert(
             "/repos/o/ff/releases/latest".to_string(),
             release_json(
@@ -1048,7 +1088,7 @@ mod tests {
             "/repos/o/ff/releases/tags/latest".to_string(),
             release_json(&base, "o/ff", "latest", &["ffmpeg", "ffmpeg.sha256sum"]),
         );
-        serve_on(port, routes).await;
+        serve(listener, once(routes));
         let github = Github {
             api: base.clone(),
             web: base,
@@ -1074,6 +1114,77 @@ mod tests {
         .unwrap();
         assert_eq!(version, "2026-11-24", "the rolling tag's publish date");
         assert_eq!(std::fs::read(dir.path().join("ffmpeg")).unwrap(), bytes);
+    }
+
+    /// A rolling release caught mid-refresh: its new checksums are up while
+    /// the archive is still the old one. The install reads it again.
+    async fn mid_refresh(tag: Option<&'static str>) -> Result<String> {
+        let old = b"old-ffmpeg".to_vec();
+        let new = b"new-ffmpeg".to_vec();
+        let new_sums = format!("{}  ffmpeg", sha_hex(&new)).into_bytes();
+        let (listener, base) = bind().await;
+        let release_path = if tag.is_some() {
+            "tags/latest"
+        } else {
+            "latest"
+        };
+        let mut routes = HashMap::new();
+        routes.insert(
+            format!("/repos/o/ff/releases/{release_path}"),
+            vec![release_json(&base, "o/ff", "latest", &["ffmpeg", "SUMS"])],
+        );
+        routes.insert(
+            "/o/ff/releases/download/latest/ffmpeg".to_string(),
+            vec![old, new],
+        );
+        routes.insert(
+            "/o/ff/releases/download/latest/SUMS".to_string(),
+            vec![new_sums],
+        );
+        serve(listener, routes);
+        let github = Github {
+            api: base.clone(),
+            web: base,
+        };
+        let plan = Plan {
+            repo: "o/ff",
+            tag,
+            asset: "ffmpeg".into(),
+            sums: Sums::Combined("SUMS"),
+            archive: Archive::Raw,
+            members: vec!["ffmpeg".into()],
+            max_bytes: MB,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let result = install_with(
+            &http_client().unwrap(),
+            &github,
+            &plan,
+            dir.path(),
+            &ProgressHandle::Hidden,
+        )
+        .await;
+        if result.is_ok() {
+            assert_eq!(
+                std::fs::read(dir.path().join("ffmpeg")).unwrap(),
+                b"new-ffmpeg"
+            );
+        }
+        result
+    }
+
+    #[tokio::test]
+    async fn a_rolling_release_caught_mid_refresh_is_read_again() {
+        assert_eq!(mid_refresh(Some("latest")).await.unwrap(), "2026-11-24");
+    }
+
+    #[tokio::test]
+    async fn only_a_rolling_release_is_read_again() {
+        let error = mid_refresh(None).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("checksum mismatch"),
+            "{error:#}"
+        );
     }
 
     fn sha_hex(bytes: &[u8]) -> String {
@@ -1123,7 +1234,8 @@ mod tests {
             "/o/tool/releases/download/v1/SUMS".to_string(),
             sums.into_bytes(),
         );
-        let base = serve_with_release(routes, "o/tool", "v1", &["tool-bin", "SUMS"]).await;
+        let base =
+            serve_with_release(routes, "o/tool", "latest", "v1", &["tool-bin", "SUMS"]).await;
         let github = Github {
             api: base.clone(),
             web: base.clone(),
@@ -1155,7 +1267,8 @@ mod tests {
             "/o/tool/releases/download/v1/SUMS".to_string(),
             format!("{}  tool-bin\n", sha_hex(b"original")).into_bytes(),
         );
-        let base = serve_with_release(routes, "o/tool", "v1", &["tool-bin", "SUMS"]).await;
+        let base =
+            serve_with_release(routes, "o/tool", "latest", "v1", &["tool-bin", "SUMS"]).await;
         let github = Github {
             api: base.clone(),
             web: base,
@@ -1224,8 +1337,14 @@ mod tests {
             )
             .into_bytes(),
         );
-        let base =
-            serve_with_release(routes, repo, "9.1-1", &[plan.asset.as_str(), "SHA256SUMS"]).await;
+        let base = serve_with_release(
+            routes,
+            repo,
+            "latest",
+            "9.1-1",
+            &[plan.asset.as_str(), "SHA256SUMS"],
+        )
+        .await;
         let github = Github {
             api: base.clone(),
             web: base,
@@ -1283,15 +1402,21 @@ mod tests {
             "/o/ff/releases/download/latest/ff.zip.sha256sum".to_string(),
             format!("{}  ff.zip", sha_hex(&zip_bytes)).into_bytes(),
         );
-        let base =
-            serve_with_release(routes, "o/ff", "latest", &["ff.zip", "ff.zip.sha256sum"]).await;
+        let base = serve_with_release(
+            routes,
+            "o/ff",
+            "tags/latest",
+            "latest",
+            &["ff.zip", "ff.zip.sha256sum"],
+        )
+        .await;
         let github = Github {
             api: base.clone(),
             web: base,
         };
         let plan = Plan {
             repo: "o/ff",
-            tag: None,
+            tag: Some("latest"),
             asset: "ff.zip".into(),
             sums: Sums::Sidecar,
             archive: Archive::Zip,
@@ -1361,10 +1486,7 @@ mod tests {
         })
         .unwrap();
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let base = format!("http://127.0.0.1:{port}");
+        let (listener, base) = bind().await;
         let routes = Tool::ALL
             .into_iter()
             .map(|tool| {
@@ -1375,7 +1497,7 @@ mod tests {
                 )
             })
             .collect();
-        serve_on(port, routes).await;
+        serve(listener, once(routes));
         let github = Github {
             api: base.clone(),
             web: base,
@@ -1415,10 +1537,7 @@ mod tests {
         })
         .unwrap();
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let base = format!("http://127.0.0.1:{port}");
+        let (listener, base) = bind().await;
         // No route for yt-dlp's repo: its lookup gets a 404.
         let routes = [Tool::Ffmpeg, Tool::Deno]
             .into_iter()
@@ -1430,7 +1549,7 @@ mod tests {
                 )
             })
             .collect();
-        serve_on(port, routes).await;
+        serve(listener, once(routes));
         let github = Github {
             api: base.clone(),
             web: base,
@@ -1442,30 +1561,45 @@ mod tests {
         assert_eq!(wanted, vec![Tool::YtDlp, Tool::Ffmpeg]);
     }
 
-    /// Start a server whose `/repos/<repo>/releases/latest` names its own URLs.
+    /// Start a server whose `/repos/<repo>/releases/<release_path>` names
+    /// its own URLs.
     async fn serve_with_release(
         mut routes: HashMap<String, Vec<u8>>,
         repo: &str,
+        release_path: &str,
         tag: &str,
         assets: &[&str],
     ) -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let base = format!("http://127.0.0.1:{port}");
+        let (listener, base) = bind().await;
         routes.insert(
-            format!("/repos/{repo}/releases/latest"),
+            format!("/repos/{repo}/releases/{release_path}"),
             release_json(&base, repo, tag, assets),
         );
-        serve_on(port, routes).await;
+        serve(listener, once(routes));
         base
     }
 
-    async fn serve_on(port: u16, routes: HashMap<String, Vec<u8>>) {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+    /// A listener on a free port, bound once so no parallel test takes it.
+    async fn bind() -> (tokio::net::TcpListener, String) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
-        let routes = Arc::new(routes);
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        (listener, base)
+    }
+
+    /// Each path answers with one body.
+    fn once(routes: HashMap<String, Vec<u8>>) -> HashMap<String, Vec<Vec<u8>>> {
+        routes
+            .into_iter()
+            .map(|(path, body)| (path, vec![body]))
+            .collect()
+    }
+
+    /// Serve `routes`: the nth request for a path gets its nth body, and
+    /// the last body from then on.
+    fn serve(listener: tokio::net::TcpListener, routes: HashMap<String, Vec<Vec<u8>>>) {
+        let routes = Arc::new(std::sync::Mutex::new(routes));
         tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
@@ -1483,8 +1617,18 @@ mod tests {
                     }
                     let request = String::from_utf8_lossy(&buf[..read]);
                     let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
-                    let (status, body) = match routes.get(&path) {
-                        Some(body) => ("200 OK", body.clone()),
+                    let body = {
+                        let mut routes = routes.lock().unwrap();
+                        routes.get_mut(&path).map(|bodies| {
+                            if bodies.len() > 1 {
+                                bodies.remove(0)
+                            } else {
+                                bodies[0].clone()
+                            }
+                        })
+                    };
+                    let (status, body) = match body {
+                        Some(body) => ("200 OK", body),
                         None => ("404 Not Found", Vec::new()),
                     };
                     let head = format!(

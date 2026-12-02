@@ -2,7 +2,7 @@
 
 ## 4.1.8
 
-- **ffmpeg installs on Windows and Linux at any time of day:** ytd took ffmpeg from the newest BtbN/FFmpeg-Builds release. Each daily build there first publishes a dated `autobuild-…` release and refreshes the rolling `latest` release an hour or more later; in between, the install failed with "release autobuild-… has no ffmpeg-master-latest-win64-gpl.zip" and ytd kept using the ffmpeg already on the computer. ytd now asks for the `latest` release by its tag, the only one with those file names.
+- **ffmpeg installs on Windows and Linux while a new build is published:** ytd took ffmpeg from the newest [FFmpeg-Builds/FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds) release (formerly BtbN/FFmpeg-Builds). Each daily build there first publishes a dated `autobuild-…` release and refreshes the rolling `latest` release an hour or more later; in between, the install failed with "release autobuild-… has no ffmpeg-master-latest-win64-gpl.zip" and ytd kept using the ffmpeg already on the computer. ytd now asks for the `latest` release by its tag, the only one with those file names. That release is itself re-uploaded file by file, so an install that finds a file missing or not matching its checksum tries once more 30 s later.
 
 ## 4.1.7
 
