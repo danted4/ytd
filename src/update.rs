@@ -321,36 +321,33 @@ fn without_linux_deleted_marker(path: &Path) -> PathBuf {
     out
 }
 
-/// Start the installed (new) binary as a new process, then exit this one.
-/// The caller stops downloads and saves state first. Never exec(): the new
-/// image would inherit this window's GL, display and AppKit state (and on
-/// Linux often a `(deleted)` path). A `.app` is opened through Launch
-/// Services (`open -n`) so it gets its own Dock icon and activation.
+/// Start the installed (new) binary, as torrenter does. The caller stops
+/// downloads and saves state first. On macOS the new binary replaces this
+/// process (exec), so it keeps its PID, window slot and Dock icon: a
+/// `.app` restarts in place instead of a second icon appearing while the
+/// old one quits. Rust opens every file close-on-exec, and AppKit's and the
+/// window server's connections end with the old image. On Linux exec would
+/// keep the Wayland, X11 and GL descriptors and often a `(deleted)` path,
+/// and on Windows there is no exec, so both start a new process and exit.
 /// Returns only on failure.
 pub fn relaunch() -> Result<()> {
     let exe = std::env::current_exe().context("cannot find the running executable")?;
     let exe = without_linux_deleted_marker(&exe);
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    match enclosing_app_bundle(&exe).filter(|_| cfg!(target_os = "macos")) {
-        Some(app) => {
-            let mut open = std::process::Command::new("open");
-            open.arg("-n").arg(&app);
-            if !args.is_empty() {
-                open.arg("--args").args(&args);
-            }
-            let status = open.status().context("could not run open")?;
-            if !status.success() {
-                bail!("could not open {} ({status})", app.display());
-            }
-        }
-        None => {
-            std::process::Command::new(&exe)
-                .args(args)
-                .spawn()
-                .with_context(|| format!("failed to relaunch {}", exe.display()))?;
-        }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = std::process::Command::new(&exe).args(args).exec();
+        Err(error).with_context(|| format!("failed to relaunch {}", exe.display()))
     }
-    std::process::exit(0);
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::process::Command::new(&exe)
+            .args(args)
+            .spawn()
+            .with_context(|| format!("failed to relaunch {}", exe.display()))?;
+        std::process::exit(0);
+    }
 }
 
 fn sibling(exe: &Path, suffix: &str) -> PathBuf {

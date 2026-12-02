@@ -158,7 +158,7 @@ Queue:
 Top bar:
 
 - A tick means the tools are ready.
-- **auto-update** (off by default) keeps ytd and its tools current from GitHub Releases. A new version downloads with a progress toast, then a banner offers **restart now** (running downloads are paused and come back paused) or **later** (it runs from the next start).
+- **auto-update** (off by default) keeps ytd and its tools current from GitHub Releases. A new version downloads with a progress toast, then a banner offers **restart now** (running downloads are paused and come back paused; on macOS the app restarts in place, keeping its window slot and Dock icon) or **later** (it runs from the next start).
 - The cog opens the settings page; the title goes back to the downloads. Settings has four tabs:
   - **appearance**: colour theme, and on macOS the **window tint** (how strongly the theme colour sits on the frosted window; locked at 100% in fullscreen)
   - **downloads**: downloads at once
