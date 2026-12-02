@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.1.7
+
+- **restart now restarts in place on macOS:** after an update, ytd started the new version as a second app and then quit, so a second ytd icon appeared in the Dock for a moment. The new version now replaces the running process, as torrenter does, and keeps the same icon. Windows and Linux still start a new process and exit. Before restarting, ytd checks the new version's signature; if it does not verify, or a download has not stopped in time, **restart now** says so and the paused downloads resume instead.
+
 ## 4.1.6
 
 - **Trims no longer lose audio at the end:** a trim makes ffmpeg re-encode the video while it streams the audio from YouTube. On a long video this takes minutes, and YouTube could reset the audio connection partway; ffmpeg then ended the audio there, kept the video to the end, and reported success. The file went silent 20 to 60 s before its end (seen on Windows with three different ffmpeg builds). ffmpeg now reconnects and carries on where it stopped.

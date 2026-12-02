@@ -1,6 +1,6 @@
 [package]
 name = "ytd"
-version = "4.1.6"
+version = "4.1.7"
 edition = "2021"
 description = "Desktop video downloader (GUI and CLI) built on yt-dlp and ffmpeg, with a download queue and auto-installed tools."
 license = "ISC"
@@ -50,8 +50,10 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 winit = { version = "0.30", optional = true }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
-# macOS window glass (src/glass.rs), as in torrenter.
+# macOS window glass (src/glass.rs), as in torrenter; libc marks descriptors
+# close-on-exec before an in-place restart (src/update.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 objc2 = { version = "0.6", optional = true }
 objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = [
     "std",

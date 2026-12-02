@@ -1607,7 +1607,16 @@ impl GuiApp {
         let Some(restart) = self.restart.take() else {
             return;
         };
-        if let Err(error) = update::relaunch() {
+        // A download whose process tree outlived the wait would keep writing
+        // beside the new version (on macOS as a child of the same process).
+        let result = if self.session.any_running() {
+            Err(anyhow::anyhow!(
+                "a download did not stop in time, try again"
+            ))
+        } else {
+            update::relaunch()
+        };
+        if let Err(error) = result {
             for id in restart.paused {
                 let _ = self.session.toggle_pause(id);
             }
