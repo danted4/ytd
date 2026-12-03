@@ -19,6 +19,8 @@ pub mod update;
 pub mod ytdlp;
 
 #[cfg(feature = "gui")]
+mod brand_icons;
+#[cfg(feature = "gui")]
 mod glass;
 #[cfg(feature = "gui")]
 pub mod gui;

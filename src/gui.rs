@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Sense, Stroke, TextEdit, Vec2};
 
 use crate::config;
@@ -842,6 +843,10 @@ pub struct GuiApp {
     /// macOS window glass (torrenter): saved tint, and what is painted now.
     glass_tint: u8,
     glass_applied: bool,
+    /// The footer's GitHub and Discord marks, drawn for the current scale.
+    brand_marks: Option<BrandMarks>,
+    /// The footer's height last frame: toasts sit above it.
+    footer_height: f32,
     glass_attempts: u32,
     viewport_fullscreen: bool,
     applied_style: Option<(ThemeId, Option<u8>)>,
@@ -934,6 +939,8 @@ impl GuiApp {
             updates_asked_at: 0,
             glass_tint: initial_glass_tint(cfg.glass_tint),
             glass_applied: false,
+            brand_marks: None,
+            footer_height: 0.0,
             glass_attempts: 0,
             viewport_fullscreen: false,
             applied_style: None,
@@ -1461,6 +1468,38 @@ impl GuiApp {
     }
 
     // ---------------------------------------------------------------- UI
+
+    /// The thin bar along the bottom: where to report a problem or talk
+    /// about ytd, as GitHub and Discord links with their marks.
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        let palette = self.palette();
+        let full = ui.max_rect().expand2(egui::vec2(14.0, 5.0));
+        // The same thin rule the top bar has under it.
+        let rule = ui.visuals().widgets.noninteractive.bg_stroke;
+        ui.painter()
+            .hline(full.x_range(), full.top() + rule.width / 2.0, rule);
+        let px = (FOOTER_MARK * ui.ctx().pixels_per_point()).round().max(1.0) as u32;
+        if self.brand_marks.as_ref().map(|marks| marks.px) != Some(px) {
+            self.brand_marks = Some(BrandMarks::new(ui.ctx(), px));
+        }
+        let Some(marks) = &self.brand_marks else {
+            return;
+        };
+        let issues = format!("https://github.com/{}/issues", update::REPO);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            footer_link(ui, palette, &marks.discord, "Discord", DISCORD_URL);
+            footer_link(ui, palette, &marks.github, "GitHub", &issues);
+            ui.add_space(8.0);
+            glass_text(
+                ui,
+                "facing an issue? report it on GitHub, or talk about it on Discord",
+                11.0,
+                palette.dim,
+                Sense::hover(),
+            );
+        });
+    }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let palette = self.palette();
@@ -2223,7 +2262,10 @@ impl GuiApp {
         let palette = self.palette();
         let mut clicked = None;
         egui::Area::new(egui::Id::new("toasts"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -16.0])
+            .anchor(
+                egui::Align2::RIGHT_BOTTOM,
+                [-16.0, -16.0 - self.footer_height],
+            )
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 ui.set_max_width(380.0);
@@ -2968,6 +3010,102 @@ fn bordered_field(ui: &mut egui::Ui, palette: Theme) {
     widgets.open.expansion = 0.0;
 }
 
+/// Points (before scaling) of a footer mark's side.
+const FOOTER_MARK: f32 = 13.0;
+/// ytd's Discord server: a permanent invite anyone can open, at #welcome.
+const DISCORD_URL: &str = "https://discord.gg/m2DGuDDx3b";
+
+/// The footer marks as white alpha masks, tinted when painted.
+struct BrandMarks {
+    /// Their side in physical pixels: redrawn when the scale changes.
+    px: u32,
+    github: egui::TextureHandle,
+    discord: egui::TextureHandle,
+}
+
+impl BrandMarks {
+    fn new(ctx: &egui::Context, px: u32) -> Self {
+        let texture = |name: &str, path: &str| {
+            let rgba: Vec<u8> = crate::brand_icons::mask(path, px)
+                .into_iter()
+                .flat_map(|alpha| [255, 255, 255, alpha])
+                .collect();
+            let image = egui::ColorImage::from_rgba_unmultiplied([px as usize, px as usize], &rgba);
+            ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+        };
+        Self {
+            px,
+            github: texture("footer-github", crate::brand_icons::GITHUB),
+            discord: texture("footer-discord", crate::brand_icons::DISCORD),
+        }
+    }
+}
+
+/// A mark and its name that open `url`: dim, and lit with a faint plate
+/// on hover.
+fn footer_link(
+    ui: &mut egui::Ui,
+    palette: Theme,
+    mark: &egui::TextureHandle,
+    label: &str,
+    url: &str,
+) -> egui::Response {
+    const PAD: egui::Vec2 = egui::vec2(6.0, 3.0);
+    const GAP: f32 = 5.0;
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::new(11.0, FontFamily::Monospace),
+        Color32::PLACEHOLDER,
+    );
+    let size = egui::vec2(
+        FOOTER_MARK + GAP + galley.size().x,
+        FOOTER_MARK.max(galley.size().y),
+    ) + PAD * 2.0;
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    // Lit for the pointer and for keyboard focus (Tab, then Enter opens).
+    let hovered = response.hovered() || response.has_focus();
+    let color = if hovered { palette.fg } else { palette.dim };
+    let painter = ui.painter();
+    // One wash behind the mark and its name (readable on glass), lit with a
+    // border on hover. The wash grows 5 x 2.5 pt past the rect it gets, so
+    // give it the link shrunk by that: neighbouring washes do not overlap.
+    paint_brush_stroke(painter, rect.shrink2(egui::vec2(5.0, 2.5)));
+    if hovered {
+        painter.rect(
+            rect,
+            4,
+            card_fill(palette.row),
+            Stroke::new(1.0_f32, color),
+            egui::StrokeKind::Inside,
+        );
+    }
+    // The texture's own pixel size, on the pixel grid: one texel per
+    // physical pixel, so the mark stays sharp at 1x and fractional scales.
+    let side = mark.size()[0] as f32 / ui.ctx().pixels_per_point();
+    let mark_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + PAD.x, rect.center().y - side / 2.0)
+            .round_to_pixels(painter.pixels_per_point()),
+        egui::vec2(side, side),
+    );
+    painter.image(
+        mark.id(),
+        mark_rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        color,
+    );
+    let text_pos = egui::pos2(
+        mark_rect.right() + GAP,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(text_pos, galley, color);
+    let response = click_cursor(response).on_hover_text(url);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, label));
+    if response.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
+    response
+}
+
 fn click_cursor(response: egui::Response) -> egui::Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -3290,6 +3428,15 @@ impl eframe::App for GuiApp {
                     self.folder_row(ui);
                 }
             });
+        let footer = egui::TopBottomPanel::bottom("footer")
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(bg)
+                    .inner_margin(egui::Margin::symmetric(14, 5)),
+            )
+            .show(ctx, |ui| self.footer(ui));
+        self.footer_height = footer.response.rect.height();
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
