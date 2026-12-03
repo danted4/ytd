@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Sense, Stroke, TextEdit, Vec2};
 
 use crate::config;
@@ -3011,7 +3012,8 @@ fn bordered_field(ui: &mut egui::Ui, palette: Theme) {
 
 /// Points (before scaling) of a footer mark's side.
 const FOOTER_MARK: f32 = 13.0;
-/// ytd's Discord server, at its welcome channel.
+/// ytd's Discord server. A `discord.com/channels/<server>` link opens
+/// only for members; TODO before release: the user's permanent invite.
 const DISCORD_URL: &str = "https://discord.com/channels/1578073922103021619";
 
 /// The footer marks as white alpha masks, tinted when painted.
@@ -3061,12 +3063,14 @@ fn footer_link(
         FOOTER_MARK.max(galley.size().y),
     ) + PAD * 2.0;
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let hovered = response.hovered();
+    // Lit for the pointer and for keyboard focus (Tab, then Enter opens).
+    let hovered = response.hovered() || response.has_focus();
     let color = if hovered { palette.fg } else { palette.dim };
     let painter = ui.painter();
     // One wash behind the mark and its name (readable on glass), lit with a
-    // border on hover.
-    paint_brush_stroke(painter, rect);
+    // border on hover. The wash grows 5 x 2.5 pt past the rect it gets, so
+    // give it the link shrunk by that: neighbouring washes do not overlap.
+    paint_brush_stroke(painter, rect.shrink2(egui::vec2(5.0, 2.5)));
     if hovered {
         painter.rect(
             rect,
@@ -3076,9 +3080,13 @@ fn footer_link(
             egui::StrokeKind::Inside,
         );
     }
+    // The texture's own pixel size, on the pixel grid: one texel per
+    // physical pixel, so the mark stays sharp at 1x and fractional scales.
+    let side = mark.size()[0] as f32 / ui.ctx().pixels_per_point();
     let mark_rect = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + PAD.x, rect.center().y - FOOTER_MARK / 2.0),
-        egui::vec2(FOOTER_MARK, FOOTER_MARK),
+        egui::pos2(rect.left() + PAD.x, rect.center().y - side / 2.0)
+            .round_to_pixels(painter.pixels_per_point()),
+        egui::vec2(side, side),
     );
     painter.image(
         mark.id(),

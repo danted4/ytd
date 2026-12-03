@@ -154,6 +154,12 @@ fn flatten(path: &str) -> Option<Vec<Vec<Point>>> {
         }
         last_control = control;
     }
+    // The loop also stops at input with no command to repeat (after Z, or
+    // at the start): a malformed path, not the end of one.
+    tokens.skip_separators();
+    if !tokens.rest.is_empty() {
+        return None;
+    }
     if ring.len() > 2 {
         rings.push(ring);
     }
@@ -271,6 +277,14 @@ mod tests {
         assert_eq!(tokens.number(), Some(-0.0785));
         assert_eq!(tokens.number(), Some(-0.1));
         assert_eq!(tokens.number(), None);
+    }
+
+    #[test]
+    fn a_malformed_path_draws_nothing() {
+        assert!(flatten("M0 0L10 0L10 10Z 5 5").is_none(), "numbers after Z");
+        assert!(flatten("5 5M0 0L10 0L10 10Z").is_none(), "numbers first");
+        assert!(flatten("M0 0X10 10").is_none(), "unknown command");
+        assert!(mask("M0 0L10 0L10 10Z 5 5", 8).iter().all(|&a| a == 0));
     }
 
     #[test]
