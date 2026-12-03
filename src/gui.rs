@@ -2272,6 +2272,9 @@ impl GuiApp {
                                             format_size(downloaded),
                                             format_size(total)
                                         )
+                                    } else if downloaded > 0 {
+                                        // No length from the server: the size so far.
+                                        format!("{} {}", snapshot.status(), format_size(downloaded))
                                     } else {
                                         snapshot.status()
                                     };

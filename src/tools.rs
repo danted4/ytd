@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::config::{self, ToolRecord};
-use crate::progress::{ProgressHandle, DOWNLOADING, EXTRACTING, STARTING, VERIFYING};
+use crate::progress::{ProgressHandle, DOWNLOADING, EXTRACTING, VERIFYING};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Tool {
@@ -635,8 +635,8 @@ async fn install_with(
 ) -> Result<String> {
     match install_once(client, github, plan, dir, progress).await {
         Err(error) if plan.tag.is_some() && error.is::<Republishing>() => {
-            // Not "verifying" or a full bar while nothing happens.
-            progress.set_status(STARTING);
+            // Not "verifying" or the failed try's full bar while waiting.
+            progress.restart_bar();
             tokio::time::sleep(REPUBLISH_WAIT).await;
             install_once(client, github, plan, dir, progress).await
         }
@@ -726,6 +726,7 @@ pub(crate) async fn download_to(
         match download_once(client, url, dest, max, progress).await {
             Ok(()) => return Ok(()),
             Err(error) if attempt < 4 && is_transient(&error) => {
+                progress.restart_bar();
                 tokio::time::sleep(Duration::from_millis(400 * (1 << attempt))).await;
             }
             Err(error) => return Err(error),
@@ -761,6 +762,9 @@ async fn download_once(
     if total > max {
         bail!("download is larger than the {} MB cap", max / MB);
     }
+    // Bytes are coming: a caller still showing "starting" (the app update)
+    // would keep a sliding bar beside a growing size.
+    progress.set_status(DOWNLOADING);
     progress.set_length(total);
     progress.set_position(0);
     let mut file = tokio::fs::File::create(dest)
@@ -953,7 +957,10 @@ fn replace(from: &Path, to: &Path, copy: bool) -> Result<()> {
 mod tests {
     use std::collections::HashMap;
     use std::io::Write;
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
+
+    use crate::progress::JobSnapshot;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1186,6 +1193,36 @@ mod tests {
         assert!(
             format!("{error:#}").contains("checksum mismatch"),
             "{error:#}"
+        );
+    }
+
+    /// The app update's toast starts at "starting"; once the download
+    /// answers it must say "downloading", so its bar shows the fraction.
+    #[tokio::test]
+    async fn a_download_reports_downloading() {
+        let body = vec![7_u8; 4096];
+        let (listener, base) = bind().await;
+        serve(
+            listener,
+            once(HashMap::from([("/o/app/bin".to_string(), body.clone())])),
+        );
+        let snapshot = Arc::new(JobSnapshot::default());
+        snapshot.set_status(crate::progress::STARTING);
+        let dir = tempfile::tempdir().unwrap();
+        download_to(
+            &http_client().unwrap(),
+            &format!("{base}/o/app/bin"),
+            &dir.path().join("bin"),
+            MB,
+            &ProgressHandle::gui(Arc::clone(&snapshot)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(snapshot.status(), DOWNLOADING);
+        assert_eq!(snapshot.total.load(Ordering::Relaxed), body.len() as u64);
+        assert_eq!(
+            snapshot.downloaded.load(Ordering::Relaxed),
+            body.len() as u64
         );
     }
 

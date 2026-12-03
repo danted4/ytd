@@ -211,6 +211,15 @@ impl JobSnapshot {
         previous.max(scaled) as f32 / 10_000.0
     }
 
+    /// Empty the bar for a download that starts over: sizes and the peak
+    /// [`Self::steady_fraction`] holds, so a retry does not keep the failed
+    /// try's fraction.
+    pub fn reset_bar(&self) {
+        self.downloaded.store(0, Ordering::Relaxed);
+        self.total.store(0, Ordering::Relaxed);
+        self.peak.store(0, Ordering::Relaxed);
+    }
+
     /// Claim the job for an engine task. Exactly one caller wins.
     pub fn try_claim(&self) -> bool {
         self.running
@@ -351,6 +360,17 @@ impl ProgressHandle {
         }
     }
 
+    /// A download starting over (a retry): back to "starting" with an
+    /// empty bar.
+    pub fn restart_bar(&self) {
+        self.set_status(STARTING);
+        match self {
+            Self::Cli(bar, _) => bar.set_position(0),
+            Self::Gui(snapshot) => snapshot.reset_bar(),
+            Self::Hidden => {}
+        }
+    }
+
     pub fn set_status(&self, status: &str) {
         match self {
             Self::Cli(bar, _) => bar.set_message(status.to_string()),
@@ -447,6 +467,21 @@ mod tests {
         assert!(is_pause_abort(&snap.check_control().unwrap_err()));
         snap.request_stop();
         assert!(is_stopped(&snap.check_control().unwrap_err()));
+    }
+
+    #[test]
+    fn a_restarted_bar_drops_the_old_peak() {
+        let snap = std::sync::Arc::new(JobSnapshot::default());
+        let handle = ProgressHandle::gui(std::sync::Arc::clone(&snap));
+        handle.set_status(DOWNLOADING);
+        handle.set_length(100);
+        handle.set_position(70);
+        assert_eq!(snap.steady_fraction(0.7), 0.7);
+        handle.restart_bar();
+        assert_eq!(snap.status(), STARTING);
+        assert_eq!(snap.downloaded.load(Ordering::Relaxed), 0);
+        assert_eq!(snap.total.load(Ordering::Relaxed), 0);
+        assert_eq!(snap.steady_fraction(0.1), 0.1, "not held at the old 70%");
     }
 
     #[test]
