@@ -3012,8 +3012,8 @@ fn bordered_field(ui: &mut egui::Ui, palette: Theme) {
 
 /// Points (before scaling) of a footer mark's side.
 const FOOTER_MARK: f32 = 13.0;
-/// ytd's Discord server: a permanent invite anyone can open.
-const DISCORD_URL: &str = "https://discord.gg/bpbrggYFVt";
+/// ytd's Discord server: a permanent invite anyone can open, at #welcome.
+const DISCORD_URL: &str = "https://discord.gg/m2DGuDDx3b";
 
 /// The footer marks as white alpha masks, tinted when painted.
 struct BrandMarks {
