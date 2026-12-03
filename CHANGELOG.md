@@ -3,6 +3,7 @@
 ## 4.1.9
 
 - **The update toast shows its progress:** while a new ytd version downloaded, the toast kept saying "starting" with a sliding bar, even as the downloaded size grew. The download never switched it to "downloading" (torrenter does, and ytd's tool installs did). It now does once the download answers, so the bar fills with the size, then shows "verifying" before the restart banner.
+- **A retried download starts its bar over:** when a download (the app update, or a tool) was retried after a dropped connection or a release caught mid-refresh, the bar stayed at the fraction the failed try had reached while the size counted up from zero. It now goes back to "starting" with an empty bar. A download whose server sends no length shows the size downloaded so far.
 
 ## 4.1.8
 

@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::config::{self, ToolRecord};
-use crate::progress::{ProgressHandle, DOWNLOADING, EXTRACTING, STARTING, VERIFYING};
+use crate::progress::{ProgressHandle, DOWNLOADING, EXTRACTING, VERIFYING};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Tool {
@@ -635,8 +635,8 @@ async fn install_with(
 ) -> Result<String> {
     match install_once(client, github, plan, dir, progress).await {
         Err(error) if plan.tag.is_some() && error.is::<Republishing>() => {
-            // Not "verifying" or a full bar while nothing happens.
-            progress.set_status(STARTING);
+            // Not "verifying" or the failed try's full bar while waiting.
+            progress.restart_bar();
             tokio::time::sleep(REPUBLISH_WAIT).await;
             install_once(client, github, plan, dir, progress).await
         }
@@ -726,6 +726,7 @@ pub(crate) async fn download_to(
         match download_once(client, url, dest, max, progress).await {
             Ok(()) => return Ok(()),
             Err(error) if attempt < 4 && is_transient(&error) => {
+                progress.restart_bar();
                 tokio::time::sleep(Duration::from_millis(400 * (1 << attempt))).await;
             }
             Err(error) => return Err(error),
