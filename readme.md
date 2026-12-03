@@ -164,7 +164,7 @@ Top bar:
   - **downloads**: downloads at once
   - **YouTube sign-in**: see below
   - **updates**: auto-update, tool versions, **update tools** and **open tools folder**. **update tools** asks GitHub when you press it and downloads only the tools that are missing (a missing ffprobe counts) or behind their latest release; otherwise it says they are up to date. On Windows and Linux, ffmpeg counts as behind once its build is 30 days old, because its publisher releases a new one every day. To repair a tool that is damaged, delete it in **open tools folder** and press **update tools**, or run `ytd tools update --force`.
-- A thin bar along the bottom links to **GitHub** (the issues page, to report a problem) and ytd's **Discord** server (to talk about it). Toasts sit above it.
+- A thin bar along the bottom links to **GitHub** (the issues page, to report a problem) and ytd's **Discord** server (an invite anyone can join, to talk about it). Toasts sit above it.
 
 On macOS the window is frosted glass, as in torrenter. Windows and Linux stay opaque.
 

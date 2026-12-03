@@ -2,7 +2,7 @@
 
 ## 4.1.10
 
-- **GitHub and Discord in a bar along the bottom:** a thin bar under the window, with a thin rule above it, says where to report a problem and where to talk about ytd: **GitHub** opens the issues page and **Discord** opens ytd's server, each with its mark and name, lit on hover. Toasts now sit above the bar instead of over it. The marks are Simple Icons' (CC0), drawn in code at the screen's scale.
+- **GitHub and Discord in a bar along the bottom:** a thin bar under the window, with a thin rule above it, says where to report a problem and where to talk about ytd: **GitHub** opens the issues page and **Discord** opens an invite to ytd's server that anyone can join, each with its mark and name, lit on hover. Toasts now sit above the bar instead of over it. The marks are Simple Icons' (CC0), drawn in code at the screen's scale.
 
 ## 4.1.9
 
