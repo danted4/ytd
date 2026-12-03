@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.1.9
+
+- **The update toast shows its progress:** while a new ytd version downloaded, the toast kept saying "starting" with a sliding bar, even as the downloaded size grew. The download never switched it to "downloading" (torrenter does, and ytd's tool installs did). It now does once the download answers, so the bar fills with the size, then shows "verifying" before the restart banner.
+
 ## 4.1.8
 
 - **ffmpeg installs on Windows and Linux while a new build is published:** ytd took ffmpeg from the newest [FFmpeg-Builds/FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds) release (formerly BtbN/FFmpeg-Builds). Each daily build there first publishes a dated `autobuild-…` release and refreshes the rolling `latest` release an hour or more later; in between, the install failed with "release autobuild-… has no ffmpeg-master-latest-win64-gpl.zip" and ytd kept using the ffmpeg already on the computer. ytd now asks for the `latest` release by its tag, the only one with those file names. That release is itself re-uploaded file by file, so an install that finds a file missing or not matching its checksum tries once more 30 s later.
