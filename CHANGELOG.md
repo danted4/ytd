@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.1.11
+
+- **"ytd" leads the title:** the header said "danted4/ytd" with the version beside it, and clicking any of it went back to the downloads. It now reads **ytd**, large, then "v4.1.11 · by danted4" small and dim, centred beside it. **ytd** goes back to the downloads; the version opens that exact release on GitHub, and **danted4** opens the author's GitHub profile. Both light up on hover and show where they go. The window title is unchanged.
+
 ## 4.1.10
 
 - **GitHub and Discord in a bar along the bottom:** a thin bar under the window, with a thin rule above it, says where to report a problem and where to talk about ytd: **GitHub** opens the issues page and **Discord** opens an invite to ytd's server that anyone can join, each with its mark and name, lit on hover. Toasts now sit above the bar instead of over it. The marks are Simple Icons' (CC0), drawn in code at the screen's scale.

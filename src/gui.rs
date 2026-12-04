@@ -1504,18 +1504,9 @@ impl GuiApp {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let palette = self.palette();
         ui.horizontal(|ui| {
-            // The title goes back to the main page; the cog only opens
+            // "ytd" goes back to the main page; the cog only opens
             // settings (torrenter: the header never changes).
-            let title = glass_pair(
-                ui,
-                crate::update::REPO,
-                20.0,
-                palette.fg,
-                format!("v{}", crate::VERSION),
-                13.0,
-                palette.dim,
-            );
-            if click_cursor(title).on_hover_text("downloads").clicked() {
+            if title_lockup(ui, palette) {
                 self.show_settings = false;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2688,52 +2679,106 @@ fn layout_glass_text(
     response
 }
 
-/// The header's title and version under one wash; clickable.
-fn glass_pair(
-    ui: &mut egui::Ui,
-    left: impl Into<String>,
-    left_size: f32,
-    left_color: Color32,
-    right: impl Into<String>,
-    right_size: f32,
-    right_color: Color32,
-) -> egui::Response {
-    let painter = ui.painter();
-    let left_galley = painter.layout_no_wrap(
-        left.into(),
-        FontId::new(left_size, FontFamily::Monospace),
-        left_color,
-    );
-    let right_galley = painter.layout_no_wrap(
-        right.into(),
-        FontId::new(right_size, FontFamily::Monospace),
-        right_color,
-    );
-    let gap = 7.0_f32;
+/// The release page of the running version.
+fn release_url() -> String {
+    format!(
+        "https://github.com/{}/releases/tag/v{}",
+        crate::update::REPO,
+        crate::VERSION
+    )
+}
+
+/// The owner's GitHub profile, and the owner's name.
+fn owner_profile() -> (&'static str, String) {
+    let owner = crate::update::REPO
+        .split_once('/')
+        .map_or(crate::update::REPO, |(owner, _)| owner);
+    (owner, format!("https://github.com/{owner}"))
+}
+
+/// The header: "ytd" as the wordmark, then "v1.2.3 · by danted4" small and
+/// dim, centred on it vertically, under one wash. "ytd" goes back to the
+/// downloads (true when clicked); the version opens its GitHub release and
+/// the owner opens their GitHub profile. " · by " is not a link.
+fn title_lockup(ui: &mut egui::Ui, palette: Theme) -> bool {
+    let name = crate::update::REPO
+        .rsplit_once('/')
+        .map_or(crate::update::REPO, |(_, name)| name);
+    let (owner, profile) = owner_profile();
+    let release = release_url();
+    let version = format!("v{}", crate::VERSION);
+    let small = FontId::new(11.0, FontFamily::Monospace);
+    let lay = |text: String, font: FontId| {
+        ui.painter()
+            .layout_no_wrap(text, font, Color32::PLACEHOLDER)
+    };
+    let word = lay(name.to_owned(), FontId::new(24.0, FontFamily::Monospace));
+    let ver = lay(version.clone(), small.clone());
+    let by = lay(" · by ".to_owned(), small.clone());
+    let own = lay(owner.to_owned(), small);
+    let gap = 8.0_f32;
     let pad = if cfg!(target_os = "macos") {
         egui::vec2(8.0, 4.0)
     } else {
         egui::vec2(0.0, 0.0)
     };
-    let inner_h = left_galley.size().y.max(right_galley.size().y);
-    let inner_w = left_galley.size().x + gap + right_galley.size().x;
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(inner_w, inner_h) + pad, Sense::click());
-    let bottom = rect.bottom() - pad.y * 0.5;
-    let left_pos = egui::pos2(rect.left() + pad.x * 0.5, bottom - left_galley.size().y);
-    let title_mid = left_pos.y + left_galley.size().y * 0.5;
-    let right_pos = egui::pos2(
-        left_pos.x + left_galley.size().x + gap,
-        title_mid - right_galley.size().y * 0.5,
+    let line_w = ver.size().x + by.size().x + own.size().x;
+    let line_h = ver.size().y;
+    let inner = egui::vec2(word.size().x + gap + line_w, word.size().y.max(line_h));
+    // Take the row height the 20 pt title had, so the rows below stay where
+    // they were; the 24 pt wordmark is centred in it and overhangs by 2 pt.
+    let row_h = ui
+        .fonts(|fonts| fonts.row_height(&FontId::new(20.0, FontFamily::Monospace)))
+        .min(inner.y);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(inner.x, row_h) + pad, Sense::hover());
+    let inner_rect = egui::Rect::from_center_size(rect.center(), inner);
+    let mid = inner_rect.center().y;
+    let word_rect = egui::Rect::from_min_size(
+        egui::pos2(inner_rect.left(), mid - word.size().y * 0.5),
+        word.size(),
     );
-    let smear = egui::Rect::from_min_max(
-        egui::pos2(left_pos.x, bottom - inner_h),
-        egui::pos2(right_pos.x + right_galley.size().x, bottom),
-    );
-    paint_brush_stroke(ui.painter(), smear);
-    ui.painter().galley(left_pos, left_galley, left_color);
-    ui.painter().galley(right_pos, right_galley, right_color);
-    response
+    let line_top = mid - line_h * 0.5;
+    let ver_rect =
+        egui::Rect::from_min_size(egui::pos2(word_rect.right() + gap, line_top), ver.size());
+    let by_pos = egui::pos2(ver_rect.right(), line_top);
+    let own_rect =
+        egui::Rect::from_min_size(egui::pos2(by_pos.x + by.size().x, line_top), own.size());
+
+    let id = ui.id().with("title");
+    let home = click_cursor(ui.interact(word_rect, id.with("home"), Sense::click()))
+        .on_hover_text("downloads");
+    home.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "downloads"));
+    let link = |ui: &mut egui::Ui, rect: egui::Rect, key: &str, label: &str, url: &str| {
+        // A little taller than the text so the small line is easy to hit.
+        let hit = rect.expand2(egui::vec2(0.0, 3.0));
+        let response =
+            click_cursor(ui.interact(hit, id.with(key), Sense::click())).on_hover_text(url);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, label));
+        if response.clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        }
+        response.hovered() || response.has_focus()
+    };
+    let ver_lit = link(ui, ver_rect, "release", &version, &release);
+    let own_lit = link(ui, own_rect, "profile", owner, &profile);
+    let tone = |lit: bool| if lit { palette.fg } else { palette.dim };
+
+    let painter = ui.painter();
+    paint_brush_stroke(painter, inner_rect);
+    if home.has_focus() {
+        // Already in the theme colour, so keyboard focus gets a ring.
+        painter.rect_stroke(
+            word_rect.expand(2.0),
+            4.0,
+            Stroke::new(1.0_f32, palette.fg),
+            egui::StrokeKind::Outside,
+        );
+    }
+    painter.galley(word_rect.min, word, palette.fg);
+    painter.galley(ver_rect.min, ver, tone(ver_lit));
+    painter.galley(by_pos, by, palette.dim);
+    painter.galley(own_rect.min, own, tone(own_lit));
+    home.clicked()
 }
 
 // --------------------------------------------- settings layout (torrenter)
@@ -3520,6 +3565,21 @@ mod tests {
             let offset = indeterminate_offset(step as f32 * 0.1, 0.28);
             assert!((0.0..=0.72 + f32::EPSILON).contains(&offset));
         }
+    }
+
+    #[test]
+    fn header_links_point_at_the_release_and_the_owner() {
+        assert_eq!(
+            release_url(),
+            format!(
+                "https://github.com/danted4/ytd/releases/tag/v{}",
+                crate::VERSION
+            )
+        );
+        assert_eq!(
+            owner_profile(),
+            ("danted4", "https://github.com/danted4".to_owned())
+        );
     }
 
     #[test]
