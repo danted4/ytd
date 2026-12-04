@@ -157,7 +157,7 @@ Queue:
 
 Top bar:
 
-- The title reads **ytd · v4.1.11 · by danted4**: **ytd** goes back to the downloads, the version opens its release on GitHub, and **danted4** opens the author's GitHub profile.
+- The title is **ytd**, then the version and **by danted4**: **ytd** goes back to the downloads, the version opens its release on GitHub, and **danted4** opens the author's GitHub profile.
 - A tick means the tools are ready.
 - **auto-update** (off by default) keeps ytd and its tools current from GitHub Releases. A new version downloads with a progress toast, then a banner offers **restart now** (running downloads are paused and come back paused; on macOS the app restarts in place, keeping its Dock icon) or **later** (it runs from the next start).
 - The cog opens the settings page. Settings has four tabs:
