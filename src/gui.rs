@@ -2725,8 +2725,13 @@ fn title_lockup(ui: &mut egui::Ui, palette: Theme) -> bool {
     let line_w = ver.size().x + by.size().x + own.size().x;
     let line_h = ver.size().y;
     let inner = egui::vec2(word.size().x + gap + line_w, word.size().y.max(line_h));
-    let (rect, _) = ui.allocate_exact_size(inner + pad, Sense::hover());
-    let inner_rect = egui::Rect::from_min_size(rect.min + pad * 0.5, inner);
+    // Take the row height the 20 pt title had, so the rows below stay where
+    // they were; the 24 pt wordmark is centred in it and overhangs by 2 pt.
+    let row_h = ui
+        .fonts(|fonts| fonts.row_height(&FontId::new(20.0, FontFamily::Monospace)))
+        .min(inner.y);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(inner.x, row_h) + pad, Sense::hover());
+    let inner_rect = egui::Rect::from_center_size(rect.center(), inner);
     let mid = inner_rect.center().y;
     let word_rect = egui::Rect::from_min_size(
         egui::pos2(inner_rect.left(), mid - word.size().y * 0.5),
