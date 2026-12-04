@@ -992,12 +992,50 @@ mod tests {
         assert!(err.contains("--dir"), "{err}");
     }
 
+    /// Writes an executable test script and waits until it can be run.
+    ///
+    /// On Linux, exec fails with ETXTBSY (os error 26) while any process
+    /// holds the file open for writing. A test thread that forks a child
+    /// while this one is writing the script hands that child a copy of the
+    /// write descriptor until the child execs. So the script starts with a
+    /// probe line, and it is run with `--ytd-test-probe` until exec works.
+    /// Once one exec works, no write descriptor remains, and none can
+    /// appear because the file is never opened for writing again.
+    #[cfg(unix)]
+    fn write_script(path: &std::path::Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let body = body
+            .strip_prefix("#!/bin/sh\n")
+            .expect("test scripts start with #!/bin/sh");
+        std::fs::write(
+            path,
+            format!("#!/bin/sh\n[ \"$1\" = --ytd-test-probe ] && exit 0\n{body}"),
+        )
+        .unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..200 {
+            match std::process::Command::new(path)
+                .arg("--ytd-test-probe")
+                .status()
+            {
+                Ok(status) => {
+                    assert!(status.success(), "probe of {} failed", path.display());
+                    return;
+                }
+                Err(err) if err.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(err) => panic!("cannot run {}: {err}", path.display()),
+            }
+        }
+        panic!("{} stayed busy (ETXTBSY)", path.display());
+    }
+
     /// Fake yt-dlp and ffprobe for the short-audio checks: each yt-dlp run
     /// writes the next audio length from `lengths` into `clip.mp4`, and
     /// ffprobe reports 870 s of video and that audio length.
     #[cfg(unix)]
     fn short_audio_fakes(lengths: &[&str]) -> (tempfile::TempDir, ToolPaths, DownloadRequest) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out");
         let bin = dir.path().join("bin");
@@ -1005,28 +1043,23 @@ mod tests {
         std::fs::write(dir.path().join("lengths"), lengths.join("\n") + "\n").unwrap();
         let root = dir.path().display();
         let ytdlp = dir.path().join("yt-dlp");
-        std::fs::write(
+        write_script(
             &ytdlp,
-            format!(
+            &format!(
                 "#!/bin/sh\n\
                  n=$(cat '{root}/count' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{root}/count'\n\
                  mkdir -p '{root}/out'\n\
                  sed -n \"${{n}}p\" '{root}/lengths' > '{root}/out/clip.mp4'\n\
                  echo '[ytd-file] {root}/out/clip.mp4'\n"
             ),
-        )
-        .unwrap();
+        );
         let ffprobe = bin.join("ffprobe");
-        std::fs::write(
+        write_script(
             &ffprobe,
             "#!/bin/sh\n\
              for a; do f=$a; done\n\
              printf '{\"streams\":[{\"codec_type\":\"video\",\"duration\":\"870\"},{\"codec_type\":\"audio\",\"duration\":\"%s\"}]}' \"$(cat \"$f\")\"\n",
-        )
-        .unwrap();
-        for script in [&ytdlp, &ffprobe] {
-            std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        );
         let tools = ToolPaths {
             ytdlp,
             ffmpeg: bin.join("ffmpeg"),
@@ -1093,10 +1126,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn non_utf8_stderr_does_not_hang_and_merging_shows() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("yt-dlp");
-        std::fs::write(
+        write_script(
             &script,
             "#!/bin/sh\n\
              echo '[ytd-start] 18'\n\
@@ -1104,9 +1136,7 @@ mod tests {
              echo '[ytd] 100 100 NA 50 0 18'\n\
              echo '[ytd-pp] started Merger' >&2\n\
              echo '[ytd-file] /tmp/out.mp4'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let tools = ToolPaths {
             ytdlp: script,
             ffmpeg: dir.path().join("ffmpeg"),
