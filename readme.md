@@ -10,7 +10,7 @@ Desktop video downloader with a GUI and a CLI, built on [yt-dlp](https://github.
 
 **ytd gui**
 
-![ytd gui: the link box and download folder at the top, a video preview with format choices, and a queue with one download running and one finished](docs/gui-4.1.0.png)
+![ytd gui in the violet theme: the empty link box with its paste button and the download folder at the top, a video preview with format choices, and a queue with one download running and one finished](docs/gui-4.1.12.png)
 
 <table>
    <tr>
@@ -132,17 +132,19 @@ With auto-update on, `ytd.app` updates itself in place from 4.1.2 on (it replace
 
 ## GUI
 
-1. Paste a video link and press Enter (or click **fetch**).
+1. Paste a video link and press Enter (or click **fetch**). Or click the clipboard at the end of the empty link box: it pastes the first link it finds in what you copied and fetches it at once.
 2. Check the preview: thumbnail, title, channel, duration and the link (click it to copy). The link moves from the box into the preview, so the box is empty for the next one.
 3. Choose what to download:
    - **MP4**: video and audio merged into an mp4 (recommended)
    - **MP3**: audio only, converted to mp3
    - **VIDEO**: video only, no audio
    - **FILE**: a single stream that already has both (often lower quality)
+
+   Files get the video's cover, title, channel, date, link and chapters, so music and video players show them. The cover goes into MP4 and MP3 only (webm can't hold one), and a trimmed clip gets no chapters. Turn this off under settings → **downloads**.
 4. Pick the quality, rename the file if you like, and optionally set trim start/end times.
 5. Click **add to queue**, or **dismiss** to drop the preview.
 
-The **×** at the end of the link box (or Esc) clears it, and cancels a link that is loading or failed. A preview that already shows stays until you add it, dismiss it, or fetch another link that loads.
+Once the box holds text, the clipboard becomes a **×**: it (or Esc) clears the box, and cancels a link that is loading or failed. A preview that already shows stays until you add it, dismiss it, or fetch another link that loads.
 
 The folder under the link box is where downloads go. Click it to choose another one. Downloads already in the queue keep their folder.
 
@@ -150,7 +152,7 @@ Queue:
 
 - An empty queue shows a single line in the middle of the window.
 - Downloads run in parallel up to the limit in settings (default 2).
-- A new download shows **starting** with a sliding bar while yt-dlp reads the video page, then **downloading** with its progress. A trimmed download has no size until it ends, so its bar keeps sliding. If its audio comes out shorter than its video (YouTube can drop the connection while ffmpeg re-encodes a long trim), ytd renames it "<name> (short audio)" and downloads it once more. A second file cut the same way means the video's own audio is shorter: it is kept and the marked one removed. Otherwise the job fails with that reason and keeps the longer file under the marked name, and trying the job again downloads it again. **merging** and **converting** show while ffmpeg finishes the file.
+- A new download shows **starting** with a sliding bar while yt-dlp reads the video page, then **downloading** with its progress. A trimmed download has no size until it ends, so its bar keeps sliding. If its audio comes out shorter than its video (YouTube can drop the connection while ffmpeg re-encodes a long trim), ytd renames it "<name> (short audio)" and downloads it once more. A second file cut the same way means the video's own audio is shorter: it is kept and the marked one removed. Otherwise the job fails with that reason and keeps the longer file under the marked name, and trying the job again downloads it again. **merging** and **converting** show while ffmpeg finishes the file, then **embedding** while the cover and tags go in. If they can't be added, the file is saved without them and its row says **saved without cover**.
 - **pause** keeps the partial file and **resume** continues from it. **stop** cancels and deletes the partial files.
 - **search** filters the list by title, link, folder, type, date or status. Esc clears it.
 - Click a title to open its folder. The list is saved between runs.
@@ -162,7 +164,7 @@ Top bar:
 - **auto-update** (off by default) keeps ytd and its tools current from GitHub Releases. A new version downloads with a progress toast, then a banner offers **restart now** (running downloads are paused and come back paused; on macOS the app restarts in place, keeping its Dock icon) or **later** (it runs from the next start).
 - The cog opens the settings page. Settings has four tabs:
   - **appearance**: colour theme, and on macOS the **window tint** (how strongly the theme colour sits on the frosted window; locked at 100% in fullscreen)
-  - **downloads**: downloads at once
+  - **downloads**: downloads at once, and **add cover, tags and chapters** (on by default)
   - **YouTube sign-in**: see below
   - **updates**: auto-update, tool versions, **update tools** and **open tools folder**. **update tools** asks GitHub when you press it and downloads only the tools that are missing (a missing ffprobe counts) or behind their latest release; otherwise it says they are up to date. On Windows and Linux, ffmpeg counts as behind once its build is 30 days old, because its publisher releases a new one every day. To repair a tool that is damaged, delete it in **open tools folder** and press **update tools**, or run `ytd tools update --force`.
 - A thin bar along the bottom links to **GitHub** (the issues page, to report a problem) and ytd's **Discord** server (an invite anyone can join, to talk about it). Toasts sit above it.
@@ -212,6 +214,7 @@ Each command first installs any tool ytd is missing, ytd's own ffmpeg included. 
 | `--name <file>` | output name, extension optional |
 | `--start <t>` `--end <t>` | trim, e.g. `3`, `3:00` or `1:02:03` |
 | `--dir <folder>` | where to save |
+| `--no-embed` | no cover, tags or chapters for this run (the GUI's **add cover, tags and chapters** setting is the default; works with every command) |
 
 Example: `ytd get https://www.youtube.com/watch?v=jNQXAC9IVRw --kind audio --start 3 --end 0:10`
 

@@ -515,6 +515,26 @@ impl GuiApp {
             self.session.set_max_downloads(max);
             self.save_config(move |cfg| cfg.max_downloads = Some(max));
         }
+        let mut toggle = false;
+        setting_card(
+            ui,
+            card_fill(palette.row),
+            palette,
+            (
+                "add cover, tags and chapters",
+                "the cover goes on mp4 and mp3 only; trimmed clips skip chapters. Applies to new downloads",
+            ),
+            SWITCH_CONTROL_W,
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                toggle = labeled_switch(ui, "", self.embed, palette).clicked();
+            },
+        );
+        if toggle {
+            self.embed = !self.embed;
+            let embed = self.embed;
+            self.save_config(move |cfg| cfg.embed = Some(embed));
+        }
     }
 
     fn sign_in_tab(&mut self, ui: &mut egui::Ui, palette: Theme) {

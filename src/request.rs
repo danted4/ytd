@@ -80,6 +80,10 @@ pub struct DownloadRequest {
     /// bar's total while the second stream of a merge has not started yet.
     #[serde(default)]
     pub expected_size: u64,
+    /// Add the cover, tags and chapters. Jobs saved before 4.1.12 have no
+    /// such key and keep downloading bare files.
+    #[serde(default)]
+    pub embed: bool,
 }
 
 /// `<Title-Slug>-YYYY-MM-DD-HH-MM-SS`, the Node CLI's default name.
@@ -153,6 +157,26 @@ impl DownloadRequest {
         self.dir.join(PARTS_DIR).join(folder)
     }
 
+    /// The cover goes only into mp4 and mp3: yt-dlp fails the job when asked
+    /// to put one in webm. A trim gets no chapters, because the full video's
+    /// chapter times are wrong in a clip, and `--embed-metadata` would add
+    /// them on its own.
+    pub fn embed_args(&self) -> Vec<&'static str> {
+        if !self.embed {
+            return Vec::new();
+        }
+        let mut args = vec!["--embed-metadata"];
+        args.push(if self.trim().is_set() {
+            "--no-embed-chapters"
+        } else {
+            "--embed-chapters"
+        });
+        if matches!(self.kind, DownloadKind::Merged | DownloadKind::Audio) {
+            args.extend(["--embed-thumbnail", "--convert-thumbnails", "jpg"]);
+        }
+        args
+    }
+
     /// Every yt-dlp argument for this download, URL last.
     pub fn ytdlp_args(&self, tools: &ToolPaths) -> Vec<OsString> {
         let mut args: Vec<OsString> = common_args(tools, &self.url);
@@ -206,6 +230,7 @@ impl DownloadRequest {
             args.push("--downloader-args".into());
             args.push(trim_reconnect(tools).into());
         }
+        args.extend(self.embed_args().into_iter().map(OsString::from));
         // `-o` must stay relative: an absolute template makes yt-dlp ignore
         // both paths and write the partial files next to the final one.
         args.push("-P".into());
@@ -305,6 +330,7 @@ mod tests {
             trim_start: None,
             trim_end: None,
             expected_size: 0,
+            embed: false,
         }
     }
 
@@ -444,6 +470,40 @@ mod tests {
             joined.contains("--print before_dl:[ytd-start] %(format_id)s"),
             "trims need the start marker"
         );
+    }
+
+    #[test]
+    fn embed_flags_per_kind_and_trim() {
+        for kind in DownloadKind::ALL {
+            let req = request(kind);
+            assert!(req.embed_args().is_empty(), "off by default: {kind:?}");
+            let mut on = req.clone();
+            on.embed = true;
+            let joined = strings(&on.ytdlp_args(&tools())).join(" ");
+            assert!(
+                joined.contains("--embed-metadata --embed-chapters"),
+                "{kind:?}"
+            );
+            let cover = matches!(kind, DownloadKind::Merged | DownloadKind::Audio);
+            assert_eq!(
+                joined.contains("--embed-thumbnail --convert-thumbnails jpg"),
+                cover,
+                "{kind:?}"
+            );
+            on.trim_start = Some(3.0);
+            on.trim_end = Some(10.0);
+            let args = on.embed_args();
+            assert!(args.contains(&"--no-embed-chapters"), "{kind:?}");
+            assert!(!args.contains(&"--embed-chapters"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn jobs_saved_before_embed_stay_bare() {
+        let mut json = serde_json::to_value(request(DownloadKind::Merged)).unwrap();
+        json.as_object_mut().unwrap().remove("embed");
+        let old: DownloadRequest = serde_json::from_value(json).unwrap();
+        assert!(!old.embed);
     }
 
     #[test]

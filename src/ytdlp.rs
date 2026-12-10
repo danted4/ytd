@@ -12,7 +12,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 use crate::progress::{
-    DownloadPaused, DownloadStopped, ProgressHandle, CONVERTING, DOWNLOADING, MERGING, STARTING,
+    DownloadPaused, DownloadStopped, ProgressHandle, CONVERTING, DOWNLOADING, EMBEDDING, MERGING,
+    STARTING,
 };
 use crate::request::{common_args, is_youtube_url, DownloadKind, DownloadRequest};
 use crate::tools::ToolPaths;
@@ -409,11 +410,34 @@ fn status_for(line: &Line, started: bool) -> Option<&'static str> {
         } => match name.as_str() {
             "Merger" => Some(MERGING),
             "ExtractAudio" | "VideoConvertor" | "VideoRemuxer" => Some(CONVERTING),
+            name if is_embed_step(name) => Some(EMBEDDING),
             _ => None,
         },
         _ => None,
     }
 }
+
+/// yt-dlp's names for the steps `--embed-*` and `--convert-thumbnails` add
+/// (it drops the "FFmpeg" prefix).
+fn is_embed_step(name: &str) -> bool {
+    matches!(name, "EmbedThumbnail" | "Metadata" | "ThumbnailsConvertor")
+}
+
+/// yt-dlp failed while adding the cover or tags: the media itself is
+/// complete in the job's partial folder.
+#[derive(Debug)]
+struct EmbedFailed(String);
+
+impl std::fmt::Display for EmbedFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EmbedFailed {}
+
+/// Shown with a job whose cover or tags could not be added.
+pub const SAVED_WITHOUT_COVER: &str = "saved without cover";
 
 /// Byte counts per stream (a merge downloads video, then audio).
 #[derive(Default)]
@@ -469,13 +493,26 @@ pub async fn download(
     request: &DownloadRequest,
     progress: &ProgressHandle,
 ) -> Result<PathBuf> {
+    let mut request = request.clone();
+    let request = &mut request;
     for attempt in 0..2 {
         if attempt > 0 {
             progress.set_status(STARTING);
             progress.set_position(0);
             progress.set_length(0);
         }
-        let file = download_once(tools, request, progress).await?;
+        let file = match download_once(tools, request, progress).await {
+            // The file is complete without its cover or tags: run once more
+            // without them, which finds the media already there.
+            Err(error) if error.is::<EmbedFailed>() => {
+                request.embed = false;
+                progress.restart_bar();
+                let file = download_once(tools, request, progress).await?;
+                progress.set_note(SAVED_WITHOUT_COVER);
+                file
+            }
+            other => other?,
+        };
         if !request.trim().is_set() {
             return Ok(file);
         }
@@ -568,7 +605,7 @@ async fn audio_shortfall(tools: &ToolPaths, file: &Path) -> Option<Shortfall> {
         "-v",
         "error",
         "-show_entries",
-        "stream=codec_type,duration:stream_tags=DURATION",
+        "stream=codec_type,duration:stream_tags=DURATION:stream_disposition=attached_pic",
         "-of",
         "json",
     ])
@@ -605,6 +642,8 @@ fn shortfall(probe: &str) -> Option<Shortfall> {
         duration: Option<String>,
         #[serde(default)]
         tags: BTreeMap<String, String>,
+        #[serde(default)]
+        disposition: BTreeMap<String, u8>,
     }
     let probe: Probe = serde_json::from_str(probe).ok()?;
     let longest = |kind: &str| {
@@ -612,6 +651,8 @@ fn shortfall(probe: &str) -> Option<Shortfall> {
             .streams
             .iter()
             .filter(|stream| stream.codec_type.as_deref() == Some(kind))
+            // An embedded cover is a "video" stream too.
+            .filter(|stream| stream.disposition.get("attached_pic") != Some(&1))
             .filter_map(|stream| {
                 let tag = stream
                     .tags
@@ -688,6 +729,7 @@ async fn download_once(
     let mut out_open = true;
     let mut stderr = String::new();
     let mut started = false;
+    let mut last_step: Option<String> = None;
     let mut totals = Totals::default();
     let mut file: Option<PathBuf> = None;
     let mut ticker = tokio::time::interval(Duration::from_millis(150));
@@ -769,12 +811,20 @@ async fn download_once(
                 progress.set_rate(speed, eta);
             }
             Line::File(path) => file = Some(path),
+            Line::Postprocess {
+                started: true,
+                name,
+            } => last_step = Some(name),
             Line::Start | Line::Postprocess { .. } | Line::Other => {}
         }
     }
     let status = child.wait().await.context("yt-dlp did not exit")?;
     if !status.success() {
-        bail!("{}", error_line(&stderr));
+        let message = error_line(&stderr);
+        if request.embed && last_step.as_deref().is_some_and(is_embed_step) {
+            bail!(EmbedFailed(message));
+        }
+        bail!("{message}");
     }
     let file = file.context("yt-dlp finished without reporting the output file")?;
     // The final file has been moved out; drop the job's (now empty) folder.
@@ -820,6 +870,7 @@ mod tests {
             trim_start: None,
             trim_end: None,
             expected_size: 0,
+            embed: false,
         }
     }
 
@@ -830,6 +881,16 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn an_embedded_cover_is_not_the_video() {
+        // mp3 with a cover: the cover is the only "video" stream.
+        let mp3 = r#"{"streams":[{"codec_type":"audio","duration":"600.0"},{"codec_type":"video","duration":"900.0","disposition":{"attached_pic":1}}]}"#;
+        assert_eq!(shortfall(mp3), None);
+        // mp4 with a cover that reports a longer duration than the video.
+        let mp4 = r#"{"streams":[{"codec_type":"video","duration":"870.0","disposition":{"attached_pic":0}},{"codec_type":"audio","duration":"870.0"},{"codec_type":"video","duration":"990.0","disposition":{"attached_pic":1}}]}"#;
+        assert_eq!(shortfall(mp4), None);
     }
 
     #[test]
@@ -982,6 +1043,7 @@ mod tests {
             trim_start: None,
             trim_end: None,
             expected_size: 0,
+            embed: false,
         };
         let err = download(&tools, &request, &ProgressHandle::Hidden)
             .await
@@ -1077,6 +1139,7 @@ mod tests {
             trim_start: Some(18.0),
             trim_end: None,
             expected_size: 0,
+            embed: false,
         };
         (dir, tools, request)
     }
@@ -1154,6 +1217,7 @@ mod tests {
             trim_start: None,
             trim_end: None,
             expected_size: 0,
+            embed: false,
         };
         let snapshot = std::sync::Arc::new(crate::progress::JobSnapshot::default());
         let progress = ProgressHandle::Gui(std::sync::Arc::clone(&snapshot));
@@ -1166,6 +1230,85 @@ mod tests {
         .unwrap();
         assert_eq!(file, PathBuf::from("/tmp/out.mp4"));
         assert_eq!(snapshot.status(), MERGING, "stderr postprocess line seen");
+    }
+
+    /// A fake yt-dlp that fails in EmbedThumbnail whenever it is asked to
+    /// embed, and succeeds without it: the job ends done, without a cover.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_embed_saves_the_file_without_cover() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().display();
+        let script = dir.path().join("yt-dlp");
+        write_script(
+            &script,
+            &format!(
+                "#!/bin/sh\n\
+                 echo run >> '{root}/runs'\n\
+                 echo '[ytd-start] 18'\n\
+                 echo '[ytd] 100 100 NA 50 0 18'\n\
+                 for a; do if [ \"$a\" = --embed-thumbnail ]; then\n\
+                 echo '[ytd-pp] started EmbedThumbnail' >&2\n\
+                 echo 'ERROR: Postprocessing: bad thumbnail' >&2; exit 1; fi; done\n\
+                 echo '[ytd-file] /tmp/out.mp4'\n"
+            ),
+        );
+        let tools = ToolPaths {
+            ytdlp: script,
+            ffmpeg: dir.path().join("ffmpeg"),
+            deno: None,
+            cookies: None,
+        };
+        let mut request = DownloadRequest {
+            url: "https://example.com/v".into(),
+            title: "clip".into(),
+            kind: DownloadKind::Merged,
+            video_format: None,
+            audio_format: None,
+            name: "clip".into(),
+            dir: dir.path().join("out"),
+            trim_start: None,
+            trim_end: None,
+            expected_size: 0,
+            embed: true,
+        };
+        let snapshot = std::sync::Arc::new(crate::progress::JobSnapshot::default());
+        let progress = ProgressHandle::Gui(std::sync::Arc::clone(&snapshot));
+        let file = download(&tools, &request, &progress).await.unwrap();
+        assert_eq!(file, PathBuf::from("/tmp/out.mp4"));
+        assert_eq!(snapshot.note().as_deref(), Some(SAVED_WITHOUT_COVER));
+        let runs = std::fs::read_to_string(dir.path().join("runs")).unwrap();
+        assert_eq!(runs.lines().count(), 2);
+
+        // Any other failure still fails the job, and a job that never
+        // asked for embedding is not retried.
+        request.embed = false;
+        let other = dir.path().join("yt-dlp-fail");
+        write_script(
+            &other,
+            "#!/bin/sh\n\
+             echo '[ytd-pp] started EmbedThumbnail' >&2\n\
+             echo 'ERROR: boom' >&2; exit 1\n",
+        );
+        let tools = ToolPaths {
+            ytdlp: other,
+            ..tools
+        };
+        let error = download(&tools, &request, &ProgressHandle::Hidden)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("boom"), "{error:#}");
+    }
+
+    #[test]
+    fn embed_steps_show_as_embedding() {
+        for name in ["EmbedThumbnail", "Metadata", "ThumbnailsConvertor"] {
+            let line = Line::Postprocess {
+                started: true,
+                name: name.into(),
+            };
+            assert_eq!(status_for(&line, true), Some(EMBEDDING), "{name}");
+        }
     }
 
     #[test]

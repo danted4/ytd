@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.1.12
+
+- **Cover, tags and chapters in every download:** files came out bare, so music and video players showed no artwork or title. ytd now adds the video's thumbnail as the cover, its title, channel, date, link and description as tags, and its chapters. The cover goes into MP4 and MP3 only, because webm can't hold one; a trimmed clip gets no chapters, since the full video's chapter times would be wrong in it. It is on by default: turn it off under settings → **downloads** (**add cover, tags and chapters**), or with `--no-embed` for one CLI run. While this runs the job shows **embedding**. If the cover or tags can't be added, the file is saved without them and the row says **saved without cover**, instead of the whole job failing. Jobs queued by an earlier version keep downloading bare files.
+- **A paste button in the link box:** while the box is empty, a clipboard sits at its right end. Clicking it pastes the first link found in what you copied and fetches it at once; with no link copied, a toast says so. It turns into the **×** once the box holds text. ⌘V and Ctrl+V work as before.
+- **The CLI bar no longer says "0 B/1 B":** until a download's size is known (while yt-dlp starts, and for the whole of a trim), the bar showed 0% of "1 B" with an eta of 0 seconds. It now shows a spinner and the bytes so far, and becomes a bar once the size is known.
+- **For contributors:** `src/gui.rs` (3,647 lines) is now `src/gui/`, split into seven files. Nothing changes for users.
+
 ## 4.1.11
 
 - **"ytd" leads the title:** the header said "danted4/ytd" with the version beside it, and clicking any of it went back to the downloads. It now reads **ytd**, large, then "v4.1.11 · by danted4" small and dim, centred beside it. **ytd** goes back to the downloads; the version opens that exact release on GitHub, and **danted4** opens the author's GitHub profile. Both light up on hover and show where they go. The window title is unchanged.
