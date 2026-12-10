@@ -557,18 +557,20 @@ async fn download_checked(
                 // Run again without what failed. When the media is already
                 // complete in the job's folder yt-dlp prints no progress, so
                 // the sizes shown so far are kept.
-                Err(error) if *dropped != Some(Dropped::Everything) => {
-                    let Some(failed) = error.downcast_ref::<EmbedFailed>() else {
+                Err(error) => {
+                    let Some(failed) = error
+                        .downcast_ref::<EmbedFailed>()
+                        .filter(|failed| dropped.is_none_or(|d| failed.dropped > d))
+                    else {
                         return Err(error);
                     };
                     match failed.dropped {
                         Dropped::Cover => cover = false,
                         Dropped::Everything => request.embed = false,
                     }
-                    *dropped = Some(dropped.map_or(failed.dropped, |d| d.max(failed.dropped)));
+                    *dropped = Some(failed.dropped);
                     progress.set_status(STARTING);
                 }
-                Err(error) => return Err(error),
             }
         };
         if !request.trim().is_set() {
