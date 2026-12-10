@@ -18,6 +18,8 @@ pub const STARTING: &str = "starting";
 pub const DOWNLOADING: &str = "downloading";
 pub const MERGING: &str = "merging";
 pub const CONVERTING: &str = "converting";
+/// Adding the cover, tags and chapters (yt-dlp's EmbedThumbnail and Metadata).
+pub const EMBEDDING: &str = "embedding";
 pub const EXTRACTING: &str = "extracting";
 pub const VERIFYING: &str = "verifying";
 pub const PAUSED: &str = "paused";
@@ -29,7 +31,7 @@ pub const FAILED: &str = "failed";
 pub fn is_indeterminate(status: &str) -> bool {
     matches!(
         status,
-        QUEUED | STARTING | MERGING | CONVERTING | EXTRACTING | VERIFYING
+        QUEUED | STARTING | MERGING | CONVERTING | EMBEDDING | EXTRACTING | VERIFYING
     )
 }
 
@@ -93,6 +95,8 @@ pub struct JobSnapshot {
     title: Mutex<String>,
     error: Mutex<Option<String>>,
     output: Mutex<Option<PathBuf>>,
+    /// Said next to a finished job ("saved without cover").
+    note: Mutex<Option<String>>,
 }
 
 impl Default for JobSnapshot {
@@ -112,6 +116,7 @@ impl Default for JobSnapshot {
             title: Mutex::new(String::new()),
             error: Mutex::new(None),
             output: Mutex::new(None),
+            note: Mutex::new(None),
         }
     }
 }
@@ -139,6 +144,14 @@ impl JobSnapshot {
 
     pub fn output(&self) -> Option<PathBuf> {
         lock(&self.output).clone()
+    }
+
+    pub fn note(&self) -> Option<String> {
+        lock(&self.note).clone()
+    }
+
+    pub fn set_note(&self, note: Option<String>) {
+        *lock(&self.note) = note;
     }
 
     pub fn set_output(&self, path: Option<PathBuf>) {
@@ -290,6 +303,50 @@ fn cli_style() -> ProgressStyle {
         )
 }
 
+/// Until the size is known: a spinner and the bytes so far, so the bar
+/// never claims "0 B/1 B" with a 0% that means nothing.
+const SPINNER_TEMPLATE: &str = "{spinner} {msg:>11} {have}";
+
+fn cli_spinner_style() -> ProgressStyle {
+    ProgressStyle::with_template(SPINNER_TEMPLATE)
+        .unwrap_or_else(|_| ProgressStyle::default_spinner())
+        .with_key("have", |state: &ProgressState, w: &mut dyn fmt::Write| {
+            if state.pos() > 0 {
+                let _ = w.write_str(&format_size(state.pos()));
+            }
+        })
+}
+
+fn cli_done_style() -> ProgressStyle {
+    ProgressStyle::with_template("  {msg:>11} {have}")
+        .unwrap_or_else(|_| ProgressStyle::default_spinner())
+        .with_key("have", |state: &ProgressState, w: &mut dyn fmt::Write| {
+            if state.pos() > 0 {
+                let _ = w.write_str(&format_size(state.pos()));
+            }
+        })
+}
+
+const SPINNER_TICK: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// Switches a CLI bar between the spinner (no size) and the bar (size known).
+fn set_cli_length(bar: &ProgressBar, total: u64) {
+    match (total, bar.length()) {
+        (0, None) => {}
+        (0, Some(_)) => {
+            bar.unset_length();
+            bar.set_style(cli_spinner_style());
+            bar.enable_steady_tick(SPINNER_TICK);
+        }
+        (total, None) => {
+            bar.disable_steady_tick();
+            bar.set_style(cli_style());
+            bar.set_length(total);
+        }
+        (total, Some(_)) => bar.set_length(total),
+    }
+}
+
 /// One handle that drives a CLI bar, a GUI snapshot, or nothing. The CLI
 /// variant carries a control snapshot too, so Ctrl-C can stop a download.
 #[derive(Clone, Debug)]
@@ -301,9 +358,10 @@ pub enum ProgressHandle {
 
 impl ProgressHandle {
     pub fn cli(label: &str) -> Self {
-        let bar = ProgressBar::new(1);
-        bar.set_style(cli_style());
+        let bar = ProgressBar::no_length();
+        bar.set_style(cli_spinner_style());
         bar.set_message(label.to_string());
+        bar.enable_steady_tick(SPINNER_TICK);
         Self::Cli(bar, std::sync::Arc::default())
     }
 
@@ -329,7 +387,7 @@ impl ProgressHandle {
 
     pub fn set_length(&self, total: u64) {
         match self {
-            Self::Cli(bar, _) => bar.set_length(total.max(1)),
+            Self::Cli(bar, _) => set_cli_length(bar, total),
             Self::Gui(snapshot) => snapshot.total.store(total, Ordering::Relaxed),
             Self::Hidden => {}
         }
@@ -365,8 +423,20 @@ impl ProgressHandle {
     pub fn restart_bar(&self) {
         self.set_status(STARTING);
         match self {
-            Self::Cli(bar, _) => bar.set_position(0),
+            Self::Cli(bar, _) => {
+                set_cli_length(bar, 0);
+                bar.set_position(0);
+            }
             Self::Gui(snapshot) => snapshot.reset_bar(),
+            Self::Hidden => {}
+        }
+    }
+
+    /// A remark on how the job ended, shown with the finished job.
+    pub fn set_note(&self, note: &str) {
+        match self {
+            Self::Cli(bar, _) => bar.println(note),
+            Self::Gui(snapshot) => snapshot.set_note(Some(note.to_string())),
             Self::Hidden => {}
         }
     }
@@ -381,7 +451,15 @@ impl ProgressHandle {
 
     pub fn finish(&self) {
         match self {
-            Self::Cli(bar, _) => bar.finish(),
+            Self::Cli(bar, _) => {
+                // A size that never came (a trim): no frozen spinner frame.
+                if bar.length().is_none() {
+                    bar.disable_steady_tick();
+                    bar.set_style(cli_done_style());
+                    bar.set_message(DONE);
+                }
+                bar.finish();
+            }
             Self::Gui(snapshot) => snapshot.mark_finished(),
             Self::Hidden => {}
         }
@@ -467,6 +545,22 @@ mod tests {
         assert!(is_pause_abort(&snap.check_control().unwrap_err()));
         snap.request_stop();
         assert!(is_stopped(&snap.check_control().unwrap_err()));
+    }
+
+    #[test]
+    fn cli_bar_has_no_length_until_the_size_is_known() {
+        let handle = ProgressHandle::cli("starting");
+        let ProgressHandle::Cli(bar, _) = &handle else {
+            panic!("not a CLI handle");
+        };
+        assert_eq!(bar.length(), None);
+        handle.set_length(0);
+        assert_eq!(bar.length(), None);
+        handle.set_length(2048);
+        assert_eq!(bar.length(), Some(2048));
+        handle.restart_bar();
+        assert_eq!(bar.length(), None);
+        handle.abandon();
     }
 
     #[test]

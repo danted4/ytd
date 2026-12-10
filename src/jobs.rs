@@ -26,6 +26,8 @@ pub struct PersistedJob {
     pub output: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// Fields a newer version wrote: kept on rewrite.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
@@ -135,6 +137,7 @@ mod tests {
                 trim_start: None,
                 trim_end: None,
                 expected_size: 0,
+                embed: false,
             },
             added: "2026-11-25".into(),
             status: "done".into(),
@@ -142,6 +145,7 @@ mod tests {
             total: 5,
             output: Some(PathBuf::from("/out/t.mp3")),
             error: None,
+            note: None,
             extra: BTreeMap::new(),
         }
     }

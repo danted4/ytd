@@ -104,6 +104,13 @@ pub struct AppConfig {
         deserialize_with = "lenient_glass_tint"
     )]
     pub glass_tint: u8,
+    /// Add the cover, tags and chapters to downloaded files. Unset means on.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_bool"
+    )]
+    pub embed: Option<bool>,
     /// Keys a newer version wrote: kept on rewrite.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
@@ -119,6 +126,7 @@ impl Default for AppConfig {
             cookies: None,
             tools: BTreeMap::new(),
             glass_tint: GLASS_TINT_DEFAULT,
+            embed: None,
             extra: BTreeMap::new(),
         }
     }
@@ -169,7 +177,20 @@ where
         .unwrap_or(GLASS_TINT_DEFAULT))
 }
 
+/// A hand-edited non-bool (`"yes"`, 1) counts as unset rather than making
+/// the whole file unreadable.
+fn lenient_bool<'de, D>(deserializer: D) -> std::result::Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(serde_json::Value::deserialize(deserializer)?.as_bool())
+}
+
 impl AppConfig {
+    pub fn embed(&self) -> bool {
+        self.embed.unwrap_or(true)
+    }
+
     pub fn download_dir(&self) -> PathBuf {
         self.download_dir
             .clone()
@@ -257,6 +278,34 @@ mod tests {
         assert_eq!(effective_glass_tint(saved, true), GLASS_TINT_MAX);
         assert_eq!(effective_glass_tint(saved, false), saved);
         assert_eq!(saved, GLASS_TINT_DEFAULT);
+    }
+
+    #[test]
+    fn embed_defaults_on_and_tolerates_odd_values() {
+        assert!(AppConfig::default().embed());
+        for (raw, want) in [
+            ("true", true),
+            ("false", false),
+            ("\"yes\"", true),
+            ("1", true),
+            ("null", true),
+        ] {
+            let parsed: AppConfig =
+                serde_json::from_str(&format!(r#"{{"embed":{raw},"theme":"ice"}}"#))
+                    .unwrap_or_else(|e| panic!("{raw}: {e}"));
+            assert_eq!(parsed.embed(), want, "{raw}");
+            assert_eq!(parsed.theme.as_deref(), Some("ice"), "other keys survive");
+        }
+        let off = AppConfig {
+            embed: Some(false),
+            ..AppConfig::default()
+        };
+        let json = serde_json::to_string(&off).unwrap();
+        assert!(json.contains(r#""embed":false"#), "{json}");
+        let back: AppConfig = serde_json::from_str(&json).unwrap();
+        assert!(!back.embed());
+        let unset = serde_json::to_string(&AppConfig::default()).unwrap();
+        assert!(!unset.contains("embed"), "{unset}");
     }
 
     #[test]

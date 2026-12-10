@@ -187,6 +187,9 @@ fn job_row(ui: &mut egui::Ui, job: &Job, palette: Theme, alt: bool) -> Option<Ro
             if let Some(size) = size_text(snap) {
                 stats.push(size);
             }
+            if let (true, Some(note)) = (done, snap.note()) {
+                stats.push(note);
+            }
             if !finished && !paused && speed > 1 {
                 stats.push(format_speed(speed as f64));
                 let eta = (eta != u64::MAX).then(|| Duration::from_secs(eta));
@@ -301,6 +304,7 @@ mod tests {
             trim_start: None,
             trim_end: None,
             expected_size: 0,
+            embed: false,
         };
         Job {
             id: 1,

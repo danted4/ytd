@@ -34,6 +34,10 @@ struct Cli {
     /// Use a cookies.txt export for this run.
     #[arg(long, global = true, value_name = "FILE")]
     cookies: Option<PathBuf>,
+    /// Save files without the cover, tags and chapters for this run (the
+    /// GUI's "add cover, tags and chapters" switch sets the default).
+    #[arg(long, global = true)]
+    no_embed: bool,
 }
 
 #[derive(Subcommand)]
@@ -227,8 +231,9 @@ async fn run(cli: Cli) -> Result<()> {
         (None, None) => None,
     };
     let ensure = || ensure_tools(cookie_override.clone());
+    let embed = !cli.no_embed && config::load_config().embed();
     match cli.command {
-        None => interactive(ensure().await?).await,
+        None => interactive(ensure().await?, embed).await,
         Some(Command::Cookies { action }) => {
             cookies_command(action.unwrap_or(CookiesAction::Status)).await
         }
@@ -266,8 +271,17 @@ async fn run(cli: Cli) -> Result<()> {
                 }
                 _ => None,
             };
-            let request =
-                build_request(&info, &url, kind, video, audio, name.as_deref(), trim, dir);
+            let request = build_request(
+                &info,
+                &url,
+                kind,
+                video,
+                audio,
+                name.as_deref(),
+                trim,
+                dir,
+                embed,
+            );
             download(&tools, &request).await
         }
     }
@@ -321,6 +335,7 @@ fn build_request(
     name: Option<&str>,
     trim: TrimRange,
     dir: Option<PathBuf>,
+    embed: bool,
 ) -> DownloadRequest {
     let ext = output_ext(info, kind, video.as_deref());
     let name = match name.map(str::trim).filter(|n| !n.is_empty()) {
@@ -343,6 +358,7 @@ fn build_request(
         trim_start: trim.start,
         trim_end: trim.end,
         expected_size,
+        embed,
     }
 }
 
@@ -475,7 +491,7 @@ async fn tools_command(action: ToolsAction) -> Result<()> {
 }
 
 /// The Node CLI's flow: URL, type, quality, name, trim.
-async fn interactive(tools: ToolPaths) -> Result<()> {
+async fn interactive(tools: ToolPaths, embed: bool) -> Result<()> {
     let url: String = Input::new()
         .with_prompt("Enter the video URL")
         .validate_with(|value: &String| -> Result<(), &str> {
@@ -536,7 +552,17 @@ async fn interactive(tools: ToolPaths) -> Result<()> {
         }
     };
 
-    let request = build_request(&info, &url, kind, video, audio, Some(&name), trim, None);
+    let request = build_request(
+        &info,
+        &url,
+        kind,
+        video,
+        audio,
+        Some(&name),
+        trim,
+        None,
+        embed,
+    );
     download(&tools, &request).await
 }
 

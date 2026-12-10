@@ -7,6 +7,9 @@ const DEST_H: f32 = 22.0;
 /// Room the × glyph takes at the right end of the URL box (beyond the usual
 /// 8 px text margin), so typed text stops short of it.
 const CLEAR_GLYPH_ROOM: f32 = 16.0;
+/// How long to wait for the clipboard's text after asking for it: an empty
+/// or unreadable clipboard sends nothing back.
+const PASTE_WAIT: Duration = Duration::from_millis(300);
 pub(super) struct Draft {
     pub(super) url: String,
     /// The fetch this draft came from: its thumbnail arrives with this seq.
@@ -79,7 +82,7 @@ impl Draft {
     }
 
     /// The request, or why it cannot be queued yet.
-    pub(super) fn request(&self, dir: &Path) -> Result<DownloadRequest, String> {
+    pub(super) fn request(&self, dir: &Path, embed: bool) -> Result<DownloadRequest, String> {
         let trim = TrimRange::parse(&self.trim_start, &self.trim_end).map_err(|e| e.to_string())?;
         let video = if self.kind == DownloadKind::Audio {
             None
@@ -115,6 +118,7 @@ impl Draft {
             trim_start: trim.start,
             trim_end: trim.end,
             expected_size,
+            embed,
         })
     }
 }
@@ -148,6 +152,7 @@ fn draft_ui(
     draft: &mut Draft,
     palette: Theme,
     dir: &Path,
+    embed: bool,
 ) -> Option<DraftAction> {
     let mut action = None;
     card(ui, palette, |ui| {
@@ -291,7 +296,7 @@ fn draft_ui(
                 ui.end_row();
             });
 
-        let request = draft.request(dir);
+        let request = draft.request(dir, embed);
         if let Err(error) = &request {
             ui.label(RichText::new(error).color(palette.fail));
         }
@@ -397,6 +402,87 @@ fn format_combo(
     });
 }
 
+/// The first http(s) link in pasted text, without punctuation around it.
+/// A closing bracket stays when the link opens one itself
+/// (`…/Big_Buck_Bunny_(film)`).
+fn first_link(text: &str) -> Option<String> {
+    text.split_whitespace().find_map(|token| {
+        let token = trim_link_end(token.trim_start_matches(['<', '(', '[', '"', '\'']));
+        let (scheme, rest) = token.split_once("://")?;
+        let scheme = scheme.to_ascii_lowercase();
+        let link = format!("{scheme}://{rest}");
+        (matches!(scheme.as_str(), "http" | "https")
+            && reqwest::Url::parse(&link).is_ok_and(|url| url.host_str().is_some()))
+        .then_some(link)
+    })
+}
+
+/// Drops trailing punctuation, and closing brackets the link did not open.
+/// Each bracket is counted once, so a long run of closers stays linear.
+fn trim_link_end(token: &str) -> &str {
+    let pairs = [('(', ')'), ('[', ']'), ('<', '>')];
+    let open = pairs.map(|(o, _)| token.matches(o).count());
+    let mut close = pairs.map(|(_, c)| token.matches(c).count());
+    let mut end = token.len();
+    while let Some(last) = token[..end].chars().next_back() {
+        if matches!(last, '"' | '\'' | '.' | ',' | ';' | '!' | '?') {
+            end -= 1;
+            continue;
+        }
+        match pairs.iter().position(|&(_, c)| c == last) {
+            Some(i) if open[i] < close[i] => {
+                close[i] -= 1;
+                end -= 1;
+            }
+            _ => break,
+        }
+    }
+    &token[..end]
+}
+
+/// A clipboard in the empty link box's right end: pastes and fetches.
+fn paste_glyph(ui: &mut egui::Ui, palette: Theme, field: egui::Rect) -> egui::Response {
+    let size = egui::vec2(9.0, 11.0);
+    let center = egui::pos2(field.right() - 8.0 - size.x / 2.0, field.center().y);
+    let hit = egui::Rect::from_center_size(center, egui::vec2(18.0, 18.0));
+    // click_and_drag for the same reason as the clear glyph.
+    let response = ui.interact(
+        hit,
+        ui.id().with("url-paste-glyph"),
+        Sense::click_and_drag(),
+    );
+    let color = if response.hovered() || response.has_focus() {
+        palette.fg
+    } else {
+        palette.dim
+    };
+    let board = egui::Rect::from_center_size(center + egui::vec2(0.0, 0.5), size);
+    let painter = ui.painter();
+    painter.rect_stroke(
+        board,
+        1.5,
+        Stroke::new(1.2_f32, color),
+        egui::StrokeKind::Inside,
+    );
+    let clip = egui::Rect::from_center_size(
+        egui::pos2(board.center().x, board.top()),
+        egui::vec2(4.5, 2.6),
+    );
+    painter.rect_filled(clip, 0.8, color);
+    for y in [board.top() + 4.5, board.top() + 7.0] {
+        painter.line_segment(
+            [
+                egui::pos2(board.left() + 2.5, y),
+                egui::pos2(board.right() - 2.5, y),
+            ],
+            Stroke::new(1.0_f32, color),
+        );
+    }
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "paste link"));
+    click_cursor(response).on_hover_text("paste link")
+}
+
 /// Inside the URL box, at its right end: clear it. `field` is the whole
 /// box, border included; the × sits 8 px inside its right edge.
 fn clear_glyph(ui: &mut egui::Ui, palette: Theme, field: egui::Rect) -> egui::Response {
@@ -410,11 +496,12 @@ fn clear_glyph(ui: &mut egui::Ui, palette: Theme, field: egui::Rect) -> egui::Re
         ui.id().with("url-clear-glyph"),
         Sense::click_and_drag(),
     );
-    let color = if response.hovered() {
+    let color = if response.hovered() || response.has_focus() {
         palette.fg
     } else {
         palette.dim
     };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "clear"));
     let stroke = Stroke::new(1.4_f32, color);
     let painter = ui.painter();
     painter.line_segment(
@@ -468,6 +555,7 @@ impl GuiApp {
     /// Fetch `url`'s info. A preview already showing stays until the new
     /// one replaces it.
     pub(super) fn start_fetch(&mut self, url: String) {
+        self.paste_pending = None;
         let url = url.trim().to_string();
         if url.is_empty() {
             return;
@@ -514,6 +602,7 @@ impl GuiApp {
         let palette = self.palette();
         let mut clear = false;
         let mut fetch = false;
+        let mut paste = false;
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), URL_H),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -552,7 +641,9 @@ impl GuiApp {
                 // The box's rect, as torrenter's file glyph uses: the
                 // TextEdit's own response rect leaves out its margins, so
                 // a glyph placed from it sits 24 px short of the border.
-                if !self.url.is_empty() && clear_glyph(ui, palette, boxed.response.rect).clicked() {
+                if self.url.is_empty() {
+                    paste = paste_glyph(ui, palette, boxed.response.rect).clicked();
+                } else if clear_glyph(ui, palette, boxed.response.rect).clicked() {
                     clear = true;
                 }
                 // egui drops focus on Esc, so look at both.
@@ -577,6 +668,48 @@ impl GuiApp {
         } else if fetch {
             self.start_fetch(self.url.clone());
         }
+        if paste {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            ui.ctx().request_repaint();
+            self.paste_pending = Some(Instant::now());
+        } else if self.paste_pending.is_some() {
+            self.take_paste(ui.ctx());
+        }
+    }
+
+    /// The paste glyph's answer: the first link in the clipboard fills the
+    /// box and is fetched once the tools are ready. Overwrites rather than
+    /// appends, because a focused link box also inserts the same Paste event.
+    /// Text without a link is left as it is: it may be the user's own paste.
+    fn take_paste(&mut self, ctx: &egui::Context) {
+        let Some(asked) = self.paste_pending else {
+            return;
+        };
+        if asked.elapsed() > PASTE_WAIT {
+            self.paste_pending = None;
+            self.toast("no link in the clipboard");
+            return;
+        }
+        let pasted = ctx.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            })
+        });
+        let Some(text) = pasted else {
+            ctx.request_repaint();
+            return;
+        };
+        self.paste_pending = None;
+        let Some(link) = first_link(&text) else {
+            self.toast("no link in the clipboard");
+            return;
+        };
+        self.url = link.clone();
+        if matches!(self.tools_state, ToolsState::Ready) {
+            self.start_fetch(link);
+        }
     }
 
     /// Start over: empty the box and drop the loading, error or sign-in card
@@ -586,6 +719,7 @@ impl GuiApp {
     /// stays.
     fn clear_input(&mut self) {
         self.url.clear();
+        self.paste_pending = None;
         self.fetch_seq += 1;
         self.fetch = Fetch::Idle;
         self.cookie_retry = None;
@@ -674,7 +808,7 @@ impl GuiApp {
             if !matches!(self.fetch, Fetch::Idle) {
                 ui.add_space(8.0);
             }
-            action = draft_ui(ui, draft, palette, &self.download_dir);
+            action = draft_ui(ui, draft, palette, &self.download_dir, self.embed);
         }
         match action {
             Some(DraftAction::Queue(request)) => match self.session.queue(request) {
@@ -693,5 +827,46 @@ impl GuiApp {
             }
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_link_takes_the_first_web_link() {
+        let link = "https://www.youtube.com/watch?v=aqz-KE-bpKQ";
+        assert_eq!(first_link(link).as_deref(), Some(link));
+        assert_eq!(
+            first_link(&format!("  \n{link}\r\n")).as_deref(),
+            Some(link)
+        );
+        assert_eq!(
+            first_link(&format!("watch this: <{link}>, then http://example.com/b")).as_deref(),
+            Some(link)
+        );
+        assert_eq!(
+            first_link("HTTP://Example.com/x.").as_deref(),
+            Some("http://Example.com/x"),
+            "the scheme is lowercased so start_fetch accepts it"
+        );
+        let closers = format!("https://example.com/a{}", ")".repeat(200_000));
+        assert_eq!(
+            first_link(&closers).as_deref(),
+            Some("https://example.com/a")
+        );
+        assert_eq!(
+            first_link("(see https://en.wikipedia.org/wiki/Big_Buck_Bunny_(film)).").as_deref(),
+            Some("https://en.wikipedia.org/wiki/Big_Buck_Bunny_(film)")
+        );
+        assert_eq!(
+            first_link("[https://example.com/a]").as_deref(),
+            Some("https://example.com/a")
+        );
+        assert_eq!(first_link("no link here"), None);
+        assert_eq!(first_link("ftp://example.com/file"), None);
+        assert_eq!(first_link("https://"), None);
+        assert_eq!(first_link(""), None);
     }
 }

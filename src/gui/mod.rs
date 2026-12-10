@@ -135,6 +135,8 @@ pub struct GuiApp {
     toast_seq: u64,
     show_settings: bool,
     download_dir: PathBuf,
+    /// Add the cover, tags and chapters to new jobs (`config.embed`).
+    embed: bool,
     max_downloads: u8,
     auto_update: bool,
     /// The auto-update check already ran this session.
@@ -148,6 +150,9 @@ pub struct GuiApp {
     cookie_error: Option<String>,
     /// URL to fetch again once a sign-in source works.
     cookie_retry: Option<String>,
+    /// When the paste glyph asked eframe for the clipboard; its text comes
+    /// back as a Paste event on a later frame.
+    paste_pending: Option<Instant>,
     /// Filters the queue; not saved.
     job_query: String,
     settings_tab: SettingsTab,
@@ -213,6 +218,7 @@ impl GuiApp {
             toast_seq: 0,
             show_settings: false,
             download_dir: cfg.download_dir(),
+            embed: cfg.embed(),
             max_downloads: crate::slots::clamp_max_downloads(max_downloads),
             auto_update: cfg.auto_update,
             checked_updates: false,
@@ -221,6 +227,7 @@ impl GuiApp {
             cookie_test: None,
             cookie_error: None,
             cookie_retry: None,
+            paste_pending: None,
             job_query: String::new(),
             settings_tab: SettingsTab::default(),
             tool_rows: None,
@@ -269,6 +276,7 @@ impl GuiApp {
     }
 
     fn open_settings(&mut self) {
+        self.paste_pending = None;
         self.show_settings = true;
         self.tool_rows = None;
     }

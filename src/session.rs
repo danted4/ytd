@@ -158,6 +158,7 @@ impl Session {
                     let snapshot = Arc::new(JobSnapshot::default());
                     snapshot.set_title(record.request.title.clone());
                     snapshot.set_output(record.output.clone());
+                    snapshot.set_note(record.note.clone());
                     snapshot.restore(
                         record.downloaded,
                         record.total,
@@ -412,6 +413,7 @@ fn record(job: &Job) -> PersistedJob {
         total: snap.total.load(Ordering::Relaxed),
         output: snap.output(),
         error: snap.error(),
+        note: snap.note(),
         extra: job.extra.clone(),
     }
 }
@@ -467,6 +469,7 @@ async fn run_job(
         let outcome = async {
             let _slot = slots.acquire(&snapshot).await?;
             snapshot.set_status(STARTING);
+            snapshot.set_note(None);
             let progress = ProgressHandle::gui(Arc::clone(&snapshot));
             ytdlp::download(&tools, &request, &progress).await
         }
@@ -533,6 +536,7 @@ mod tests {
             trim_start: None,
             trim_end: None,
             expected_size: 0,
+            embed: false,
         }
     }
 
