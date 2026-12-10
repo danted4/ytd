@@ -1,7 +1,7 @@
 use super::*;
 
 /// `12 MB / 1.1 GB`, with `~` when the total is yt-dlp's estimate.
-pub(super) fn size_text(snapshot: &JobSnapshot) -> Option<String> {
+fn size_text(snapshot: &JobSnapshot) -> Option<String> {
     let downloaded = snapshot.downloaded.load(Ordering::Relaxed);
     let total = snapshot.total.load(Ordering::Relaxed);
     if total > 0 {
@@ -23,7 +23,7 @@ pub(super) fn size_text(snapshot: &JobSnapshot) -> Option<String> {
 }
 
 /// Running rows are dimmer; finished rows light up.
-pub(super) fn row_accent(palette: Theme, settled: bool) -> Color32 {
+fn row_accent(palette: Theme, settled: bool) -> Color32 {
     if settled {
         palette.fg
     } else {
@@ -31,9 +31,7 @@ pub(super) fn row_accent(palette: Theme, settled: bool) -> Color32 {
     }
 }
 
-// ---------------------------------------------------------------- worker
-
-pub(super) enum RowAction {
+enum RowAction {
     TogglePause(u64),
     Stop(u64),
     Restart(u64),
@@ -43,14 +41,8 @@ pub(super) enum RowAction {
 
 /// The search field above the queue: label, a bordered field that lights up
 /// on hover or focus, Esc clears it.
-pub(super) fn search_row(
-    ui: &mut egui::Ui,
-    palette: Theme,
-    query: &mut String,
-    id_salt: &str,
-    hint: &str,
-) {
-    pub(super) const SEARCH_H: f32 = 28.0;
+fn search_row(ui: &mut egui::Ui, palette: Theme, query: &mut String, id_salt: &str, hint: &str) {
+    const SEARCH_H: f32 = 28.0;
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), SEARCH_H),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -87,7 +79,7 @@ pub(super) fn search_row(
 }
 
 /// Kind, link, title, folder, date added or status contains the query.
-pub(super) fn job_matches(job: &Job, query: &str) -> bool {
+fn job_matches(job: &Job, query: &str) -> bool {
     let needle = query.trim();
     if needle.is_empty() {
         return true;
@@ -106,12 +98,7 @@ pub(super) fn job_matches(job: &Job, query: &str) -> bool {
     .any(|field| field.to_lowercase().contains(&needle))
 }
 
-pub(super) fn job_row(
-    ui: &mut egui::Ui,
-    job: &Job,
-    palette: Theme,
-    alt: bool,
-) -> Option<RowAction> {
+fn job_row(ui: &mut egui::Ui, job: &Job, palette: Theme, alt: bool) -> Option<RowAction> {
     let snap = &job.snapshot;
     let status = snap.status();
     let finished = snap.is_finished();
@@ -296,8 +283,6 @@ impl GuiApp {
             self.session.persist(true);
         }
     }
-
-    // ------------------------------------------------------ settings page
 }
 
 #[cfg(test)]

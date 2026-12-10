@@ -1,7 +1,7 @@
 use super::*;
 
 /// `None` draws the sliding indeterminate segment.
-pub(super) fn bar_fraction(status: &str, downloaded: u64, total: u64) -> Option<f32> {
+fn bar_fraction(status: &str, downloaded: u64, total: u64) -> Option<f32> {
     // No size yet (a trim, or the moment before the first progress line):
     // slide instead of sitting at 0%.
     if progress::is_indeterminate(status) || total == 0 {
@@ -128,7 +128,7 @@ pub(super) fn theme_swatch(
         .on_hover_text(format!("theme: {name}"))
 }
 
-pub(super) fn indeterminate_offset(time: f32, span: f32) -> f32 {
+fn indeterminate_offset(time: f32, span: f32) -> f32 {
     let travel = (1.0 - span).max(0.0);
     let cycle = (time * INDETERMINATE_HZ).rem_euclid(1.0);
     let ping = 0.5 - 0.5 * (cycle * std::f32::consts::TAU).cos();
@@ -165,7 +165,7 @@ pub(super) fn paint_progress(
     }
 }
 
-pub(super) fn glass_text_wash() -> Color32 {
+fn glass_text_wash() -> Color32 {
     Color32::from_rgba_unmultiplied(16, 14, 16, 110)
 }
 
@@ -183,7 +183,7 @@ pub(super) fn paint_brush_stroke(painter: &egui::Painter, rect: egui::Rect) {
     painter.rect_filled(smear, radius, glass_text_wash());
 }
 
-pub(super) fn paint_washed_galley(
+fn paint_washed_galley(
     painter: &egui::Painter,
     pos: egui::Pos2,
     galley: Arc<egui::Galley>,
@@ -217,7 +217,7 @@ pub(super) fn glass_label(
     layout_glass_text(ui, text, size, color, Sense::hover(), true)
 }
 
-pub(super) fn layout_glass_text(
+fn layout_glass_text(
     ui: &mut egui::Ui,
     text: impl Into<String>,
     size: f32,
@@ -249,7 +249,7 @@ pub(super) fn layout_glass_text(
 }
 
 /// The release page of the running version.
-pub(super) fn release_url() -> String {
+fn release_url() -> String {
     format!(
         "https://github.com/{}/releases/tag/v{}",
         crate::update::REPO,
@@ -258,7 +258,7 @@ pub(super) fn release_url() -> String {
 }
 
 /// The owner's GitHub profile, and the owner's name.
-pub(super) fn owner_profile() -> (&'static str, String) {
+fn owner_profile() -> (&'static str, String) {
     let owner = crate::update::REPO
         .split_once('/')
         .map_or(crate::update::REPO, |(owner, _)| owner);
@@ -350,8 +350,6 @@ pub(super) fn title_lockup(ui: &mut egui::Ui, palette: Theme) -> bool {
     home.clicked()
 }
 
-// --------------------------------------------- settings layout (torrenter)
-
 /// A text field's border: dim, lit on hover or focus, never growing.
 pub(super) fn bordered_field(ui: &mut egui::Ui, palette: Theme) {
     let dim = Stroke::new(1.0_f32, palette.dim);
@@ -404,8 +402,8 @@ pub(super) fn footer_link(
     label: &str,
     url: &str,
 ) -> egui::Response {
-    pub(super) const PAD: egui::Vec2 = egui::vec2(6.0, 3.0);
-    pub(super) const GAP: f32 = 5.0;
+    const PAD: egui::Vec2 = egui::vec2(6.0, 3.0);
+    const GAP: f32 = 5.0;
     let galley = ui.painter().layout_no_wrap(
         label.to_string(),
         FontId::new(11.0, FontFamily::Monospace),

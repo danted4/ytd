@@ -52,8 +52,8 @@ const RESTART_SAVES_WAIT: Duration = Duration::from_secs(2);
 /// A "restart now" in progress.
 struct Restart {
     /// Jobs this restart paused, resumed if the relaunch fails.
-    pub(super) paused: Vec<u64>,
-    pub(super) jobs_until: Instant,
+    paused: Vec<u64>,
+    jobs_until: Instant,
 }
 
 /// Start of the loader toast while a ytd update downloads.
@@ -63,6 +63,8 @@ const CHECKING_TOOLS: &str = "checking tools…";
 const GUTTER: f32 = 12.0;
 /// Frames to retry installing the macOS window glass before giving up.
 const GLASS_ATTEMPTS: u32 = 120;
+/// Points (before scaling) of a footer mark's side.
+const FOOTER_MARK: f32 = 13.0;
 
 fn viewport() -> egui::ViewportBuilder {
     let viewport = egui::ViewportBuilder::default()
@@ -88,8 +90,6 @@ pub fn run() -> eframe::Result<()> {
     eframe::run_native("ytd", options, Box::new(|cc| Ok(Box::new(GuiApp::new(cc)))))
 }
 
-// ---------------------------------------------------------------- themes
-
 enum ToolsState {
     Checking,
     Installing,
@@ -108,11 +108,11 @@ enum Fetch {
 }
 
 struct Toast {
-    pub(super) id: u64,
-    pub(super) text: String,
-    pub(super) fail: bool,
-    pub(super) expires_at: Option<Instant>,
-    pub(super) progress: Option<Arc<JobSnapshot>>,
+    id: u64,
+    text: String,
+    fail: bool,
+    expires_at: Option<Instant>,
+    progress: Option<Arc<JobSnapshot>>,
 }
 
 pub struct GuiApp {
@@ -956,8 +956,6 @@ impl GuiApp {
     }
 }
 
-/// Points (before scaling) of a footer mark's side.
-const FOOTER_MARK: f32 = 13.0;
 impl eframe::App for GuiApp {
     /// The window glass shows through a transparent clear (macOS only).
     #[cfg(target_os = "macos")]

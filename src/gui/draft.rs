@@ -1,22 +1,22 @@
 use super::*;
 
-pub(super) const THUMB: Vec2 = Vec2::new(208.0, 117.0);
+const THUMB: Vec2 = Vec2::new(208.0, 117.0);
 /// Header rows, as in torrenter: the URL box and the download-folder row.
-pub(super) const URL_H: f32 = 28.0;
-pub(super) const DEST_H: f32 = 22.0;
+const URL_H: f32 = 28.0;
+const DEST_H: f32 = 22.0;
 /// Room the × glyph takes at the right end of the URL box (beyond the usual
 /// 8 px text margin), so typed text stops short of it.
-pub(super) const CLEAR_GLYPH_ROOM: f32 = 16.0;
+const CLEAR_GLYPH_ROOM: f32 = 16.0;
 pub(super) struct Draft {
     pub(super) url: String,
     /// The fetch this draft came from: its thumbnail arrives with this seq.
     pub(super) seq: u64,
-    pub(super) info: VideoInfo,
+    info: VideoInfo,
     pub(super) thumb: Option<egui::TextureHandle>,
     pub(super) thumb_state: ThumbState,
     pub(super) kind: DownloadKind,
     pub(super) video: Option<String>,
-    pub(super) audio: Option<String>,
+    audio: Option<String>,
     pub(super) name: String,
     pub(super) trim_start: String,
     pub(super) trim_end: String,
@@ -53,7 +53,7 @@ impl Draft {
         draft
     }
 
-    pub(super) fn reset_formats(&mut self) {
+    fn reset_formats(&mut self) {
         self.video = self
             .info
             .video_choices(self.kind)
@@ -66,7 +66,7 @@ impl Draft {
             .map(|f| f.format_id.clone());
     }
 
-    pub(super) fn ext(&self) -> Option<String> {
+    fn ext(&self) -> Option<String> {
         match self.kind {
             DownloadKind::Merged => Some("mp4".into()),
             DownloadKind::Audio => Some("mp3".into()),
@@ -119,7 +119,7 @@ impl Draft {
     }
 }
 
-pub(super) enum DraftAction {
+enum DraftAction {
     Queue(DownloadRequest),
     Dismiss,
     /// The tile's link was clicked: copy it.
@@ -143,7 +143,7 @@ pub(super) fn card<R>(
         .inner
 }
 
-pub(super) fn draft_ui(
+fn draft_ui(
     ui: &mut egui::Ui,
     draft: &mut Draft,
     palette: Theme,
@@ -316,7 +316,7 @@ pub(super) fn draft_ui(
 /// border, lit (fg, lighter fill) on hover or press. `primary` keeps the
 /// border and text in fg (torrenter's "save account"). Disabled, it stays
 /// dim and ignores clicks.
-pub(super) fn tile_button(
+fn tile_button(
     ui: &mut egui::Ui,
     palette: Theme,
     text: &str,
@@ -361,7 +361,7 @@ pub(super) fn tile_button(
     }
 }
 
-pub(super) fn format_combo(
+fn format_combo(
     ui: &mut egui::Ui,
     palette: Theme,
     id: &str,
@@ -397,12 +397,10 @@ pub(super) fn format_combo(
     });
 }
 
-// ---------------------------------------------- text on glass (torrenter)
-
 /// Inside the URL box, at its right end: clear it. `field` is the whole
 /// box, border included; the × sits 8 px inside its right edge.
-pub(super) fn clear_glyph(ui: &mut egui::Ui, palette: Theme, field: egui::Rect) -> egui::Response {
-    pub(super) const ARM: f32 = 4.0;
+fn clear_glyph(ui: &mut egui::Ui, palette: Theme, field: egui::Rect) -> egui::Response {
+    const ARM: f32 = 4.0;
     let center = egui::pos2(field.right() - 8.0 - ARM, field.center().y);
     let hit = egui::Rect::from_center_size(center, egui::vec2(18.0, 18.0));
     // click_and_drag, like the TextEdit under it: otherwise egui gives the
@@ -436,13 +434,13 @@ pub(super) fn clear_glyph(ui: &mut egui::Ui, palette: Theme, field: egui::Rect) 
     click_cursor(response).on_hover_text("clear (Esc)")
 }
 
-pub(super) fn dest_glyph(ui: &mut egui::Ui, palette: Theme) -> egui::Response {
+fn dest_glyph(ui: &mut egui::Ui, palette: Theme) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::click());
     paint_folder(ui.painter(), rect, palette.fg);
     click_cursor(response).on_hover_text("choose download folder")
 }
 
-pub(super) fn paint_folder(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+fn paint_folder(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
     let stroke = Stroke::new(1.2_f32, color);
     let tab = egui::Rect::from_min_max(
         egui::pos2(rect.left() + 1.5, rect.top() + 3.0),
@@ -456,7 +454,7 @@ pub(super) fn paint_folder(painter: &egui::Painter, rect: egui::Rect, color: Col
     painter.rect_stroke(body, 1.2, stroke, egui::StrokeKind::Inside);
 }
 
-pub(super) fn pick_folder(start: &Path) -> Option<PathBuf> {
+fn pick_folder(start: &Path) -> Option<PathBuf> {
     let mut dialog = rfd::FileDialog::new().set_title("download folder");
     if start.exists() {
         dialog = dialog.set_directory(start);
@@ -586,7 +584,7 @@ impl GuiApp {
     /// matches `fetch_seq`), and a sign-in test no longer refetches when it
     /// ends. A preview tile holds its own link and has **dismiss**, so it
     /// stays.
-    pub(super) fn clear_input(&mut self) {
+    fn clear_input(&mut self) {
         self.url.clear();
         self.fetch_seq += 1;
         self.fetch = Fetch::Idle;
@@ -620,7 +618,7 @@ impl GuiApp {
         }
     }
 
-    pub(super) fn set_download_dir(&mut self, dir: PathBuf) {
+    fn set_download_dir(&mut self, dir: PathBuf) {
         self.download_dir = dir.clone();
         self.save_config(move |cfg| cfg.download_dir = Some(dir));
     }

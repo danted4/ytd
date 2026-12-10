@@ -173,8 +173,6 @@ pub(super) fn apply_theme(ctx: &egui::Context, palette: Theme, tint: Option<u8>)
     });
 }
 
-// ------------------------------------------------------- progress loaders
-
 #[cfg(test)]
 mod tests {
     use super::*;

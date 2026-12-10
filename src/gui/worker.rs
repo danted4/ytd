@@ -1,8 +1,8 @@
 use super::*;
 
-pub(super) const THUMB_MAX_BYTES: usize = 8 * 1024 * 1024;
+const THUMB_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// One change to `config.json`, run on the worker.
-pub(super) type ConfigEdit = Box<dyn FnOnce(&mut config::AppConfig) + Send>;
+type ConfigEdit = Box<dyn FnOnce(&mut config::AppConfig) + Send>;
 
 pub(super) enum WorkerCmd {
     /// Install what is missing, or (`update: true`) re-install exactly the
@@ -188,5 +188,3 @@ async fn fetch_thumbnail(url: &str) -> anyhow::Result<egui::ColorImage> {
         image.as_raw(),
     ))
 }
-
-// ----------------------------------------------------------------- state

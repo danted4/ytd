@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct ToolRow {
     pub(super) key: &'static str,
     pub(super) version: String,
-    pub(super) location: String,
+    location: String,
 }
 
 /// Settings categories, listed in the sidebar (torrenter).
@@ -37,15 +37,15 @@ impl SettingsTab {
 
 /// Sidebar width, the gap between cards, and the control boxes on the right
 /// of a setting tile (theme and tint share one so they line up).
-pub(super) const SIDEBAR_W: f32 = 190.0;
-pub(super) const CARD_GAP: f32 = 10.0;
-pub(super) const APPEARANCE_CONTROL_W: f32 = 260.0;
-pub(super) const SWITCH_CONTROL_W: f32 = 40.0;
-pub(super) const MENU_INSET: f32 = 20.0;
+const SIDEBAR_W: f32 = 190.0;
+const CARD_GAP: f32 = 10.0;
+const APPEARANCE_CONTROL_W: f32 = 260.0;
+const SWITCH_CONTROL_W: f32 = 40.0;
+const MENU_INSET: f32 = 20.0;
 
 /// "← name" then a hairline: the first line of an inner page. True when the
 /// arrow or the name is clicked (back to the downloads).
-pub(super) fn page_bar(ui: &mut egui::Ui, palette: Theme, name: &str) -> bool {
+fn page_bar(ui: &mut egui::Ui, palette: Theme, name: &str) -> bool {
     let mut back = false;
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), 28.0),
@@ -83,7 +83,7 @@ pub(super) fn page_bar(ui: &mut egui::Ui, palette: Theme, name: &str) -> bool {
     back
 }
 
-pub(super) fn hairline(ui: &mut egui::Ui, palette: Theme) {
+fn hairline(ui: &mut egui::Ui, palette: Theme) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline(
         rect.x_range(),
@@ -93,14 +93,14 @@ pub(super) fn hairline(ui: &mut egui::Ui, palette: Theme) {
 }
 
 /// The content pane's heading (the chosen tab).
-pub(super) fn page_title(ui: &mut egui::Ui, text: &str, palette: Theme) {
+fn page_title(ui: &mut egui::Ui, text: &str, palette: Theme) {
     ui.add_space(2.0);
     glass_label(ui, text, 15.0, palette.fg);
 }
 
 /// One setting as a full-width tile: title and description on the left,
 /// the control in a box of `control_w` on the right.
-pub(super) fn setting_card(
+fn setting_card(
     ui: &mut egui::Ui,
     fill: Color32,
     palette: Theme,
@@ -115,7 +115,7 @@ pub(super) fn setting_card(
 }
 
 /// A tile's content without the frame (rows inside one card share it).
-pub(super) fn setting_row(
+fn setting_row(
     ui: &mut egui::Ui,
     palette: Theme,
     text: (&str, &str),
@@ -158,7 +158,7 @@ pub(super) fn setting_row(
 }
 
 /// A thin line between rows inside one card.
-pub(super) fn tile_divider(ui: &mut egui::Ui, palette: Theme) {
+fn tile_divider(ui: &mut egui::Ui, palette: Theme) {
     let color =
         Color32::from_rgba_unmultiplied(palette.dim.r(), palette.dim.g(), palette.dim.b(), 50);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
@@ -169,7 +169,7 @@ pub(super) fn tile_divider(ui: &mut egui::Ui, palette: Theme) {
 }
 
 /// A settings card: the same frame as a download row.
-pub(super) fn settings_card(
+fn settings_card(
     ui: &mut egui::Ui,
     fill: Color32,
     palette: Theme,
@@ -188,12 +188,7 @@ pub(super) fn settings_card(
 }
 
 /// A sidebar row: lit and dotted when selected.
-pub(super) fn menu_row(
-    ui: &mut egui::Ui,
-    title: &str,
-    selected: bool,
-    palette: Theme,
-) -> egui::Response {
+fn menu_row(ui: &mut egui::Ui, title: &str, selected: bool, palette: Theme) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::click());
     let painter = ui.painter();
@@ -226,12 +221,7 @@ pub(super) fn menu_row(
 }
 
 /// A small choice chip, outlined when selected.
-pub(super) fn route_chip(
-    ui: &mut egui::Ui,
-    text: &str,
-    selected: bool,
-    palette: Theme,
-) -> egui::Response {
+fn route_chip(ui: &mut egui::Ui, text: &str, selected: bool, palette: Theme) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(
         text.into(),
         FontId::new(12.0, FontFamily::Monospace),
@@ -258,12 +248,7 @@ pub(super) fn route_chip(
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn tint_slider(
-    ui: &mut egui::Ui,
-    value: &mut u8,
-    palette: Theme,
-    locked: bool,
-) -> egui::Response {
+fn tint_slider(ui: &mut egui::Ui, value: &mut u8, palette: Theme, locked: bool) -> egui::Response {
     let min = config::GLASS_TINT_MIN;
     let max = config::GLASS_TINT_MAX;
     let knob_r = 5.0_f32;
@@ -305,8 +290,6 @@ pub(super) fn tint_slider(
         click_cursor(response).on_hover_text("how heavy the theme wash sits on the blur")
     }
 }
-
-// ------------------------------------------------- header and search (torrenter)
 
 impl GuiApp {
     /// Browser buttons, "import cookies.txt…" and (in settings) "stop using".
@@ -372,8 +355,6 @@ impl GuiApp {
         chosen
     }
 
-    // ------------------------------------------------------------- fetch
-
     /// Settings as a page (torrenter): "← settings", a sidebar of tabs and
     /// one card per setting.
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
@@ -426,7 +407,7 @@ impl GuiApp {
         });
     }
 
-    pub(super) fn appearance_tab(&mut self, ui: &mut egui::Ui, palette: Theme) {
+    fn appearance_tab(&mut self, ui: &mut egui::Ui, palette: Theme) {
         let fill = card_fill(palette.row);
         page_title(ui, "appearance", palette);
         let mut picked = None;
@@ -505,7 +486,7 @@ impl GuiApp {
         }
     }
 
-    pub(super) fn downloads_tab(&mut self, ui: &mut egui::Ui, palette: Theme) {
+    fn downloads_tab(&mut self, ui: &mut egui::Ui, palette: Theme) {
         page_title(ui, "downloads", palette);
         let mut picked = None;
         setting_card(
@@ -536,7 +517,7 @@ impl GuiApp {
         }
     }
 
-    pub(super) fn sign_in_tab(&mut self, ui: &mut egui::Ui, palette: Theme) {
+    fn sign_in_tab(&mut self, ui: &mut egui::Ui, palette: Theme) {
         page_title(ui, "YouTube sign-in", palette);
         let current = self
             .session
@@ -577,7 +558,7 @@ impl GuiApp {
         }
     }
 
-    pub(super) fn updates_tab(&mut self, ui: &mut egui::Ui, palette: Theme) {
+    fn updates_tab(&mut self, ui: &mut egui::Ui, palette: Theme) {
         let fill = card_fill(palette.row);
         page_title(ui, "updates", palette);
         let mut toggle = false;
