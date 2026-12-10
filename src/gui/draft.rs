@@ -406,28 +406,38 @@ fn format_combo(
 /// A closing bracket stays when the link opens one itself
 /// (`…/Big_Buck_Bunny_(film)`).
 fn first_link(text: &str) -> Option<String> {
-    text.split_whitespace()
-        .map(|token| {
-            let mut token = token.trim_start_matches(['<', '(', '[', '"', '\'']);
-            loop {
-                token = token.trim_end_matches(['"', '\'', '.', ',', ';', '!', '?']);
-                let unbalanced = |open: char, close: char| {
-                    token.ends_with(close)
-                        && token.matches(open).count() < token.matches(close).count()
-                };
-                if unbalanced('(', ')') || unbalanced('[', ']') || unbalanced('<', '>') {
-                    token = &token[..token.len() - 1];
-                } else {
-                    break token;
-                }
+    text.split_whitespace().find_map(|token| {
+        let token = trim_link_end(token.trim_start_matches(['<', '(', '[', '"', '\'']));
+        let (scheme, rest) = token.split_once("://")?;
+        let scheme = scheme.to_ascii_lowercase();
+        let link = format!("{scheme}://{rest}");
+        (matches!(scheme.as_str(), "http" | "https")
+            && reqwest::Url::parse(&link).is_ok_and(|url| url.host_str().is_some()))
+        .then_some(link)
+    })
+}
+
+/// Drops trailing punctuation, and closing brackets the link did not open.
+/// Each bracket is counted once, so a long run of closers stays linear.
+fn trim_link_end(token: &str) -> &str {
+    let pairs = [('(', ')'), ('[', ']'), ('<', '>')];
+    let open = pairs.map(|(o, _)| token.matches(o).count());
+    let mut close = pairs.map(|(_, c)| token.matches(c).count());
+    let mut end = token.len();
+    while let Some(last) = token[..end].chars().next_back() {
+        if matches!(last, '"' | '\'' | '.' | ',' | ';' | '!' | '?') {
+            end -= 1;
+            continue;
+        }
+        match pairs.iter().position(|&(_, c)| c == last) {
+            Some(i) if open[i] < close[i] => {
+                close[i] -= 1;
+                end -= 1;
             }
-        })
-        .find(|token| {
-            let lower = token.to_ascii_lowercase();
-            (lower.starts_with("https://") || lower.starts_with("http://"))
-                && reqwest::Url::parse(token).is_ok_and(|url| url.host_str().is_some())
-        })
-        .map(str::to_string)
+            _ => break,
+        }
+    }
+    &token[..end]
 }
 
 /// A clipboard in the empty link box's right end: pastes and fetches.
@@ -545,6 +555,7 @@ impl GuiApp {
     /// Fetch `url`'s info. A preview already showing stays until the new
     /// one replaces it.
     pub(super) fn start_fetch(&mut self, url: String) {
+        self.paste_pending = None;
         let url = url.trim().to_string();
         if url.is_empty() {
             return;
@@ -837,7 +848,13 @@ mod tests {
         );
         assert_eq!(
             first_link("HTTP://Example.com/x.").as_deref(),
-            Some("HTTP://Example.com/x")
+            Some("http://Example.com/x"),
+            "the scheme is lowercased so start_fetch accepts it"
+        );
+        let closers = format!("https://example.com/a{}", ")".repeat(200_000));
+        assert_eq!(
+            first_link(&closers).as_deref(),
+            Some("https://example.com/a")
         );
         assert_eq!(
             first_link("(see https://en.wikipedia.org/wiki/Big_Buck_Bunny_(film)).").as_deref(),

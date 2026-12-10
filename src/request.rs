@@ -161,9 +161,16 @@ impl DownloadRequest {
     /// to put one in webm. A trim gets no chapters, because the full video's
     /// chapter times are wrong in a clip, and `--embed-metadata` would add
     /// them on its own.
+    ///
+    /// What is left out is turned off explicitly, so a yt-dlp config file
+    /// that embeds cannot bring it back.
     pub fn embed_args(&self, cover: bool) -> Vec<&'static str> {
         if !self.embed {
-            return Vec::new();
+            return vec![
+                "--no-embed-metadata",
+                "--no-embed-chapters",
+                "--no-embed-thumbnail",
+            ];
         }
         let mut args = vec!["--embed-metadata"];
         args.push(if self.trim().is_set() {
@@ -173,6 +180,8 @@ impl DownloadRequest {
         });
         if cover && matches!(self.kind, DownloadKind::Merged | DownloadKind::Audio) {
             args.extend(["--embed-thumbnail", "--convert-thumbnails", "jpg"]);
+        } else {
+            args.push("--no-embed-thumbnail");
         }
         args
     }
@@ -482,7 +491,15 @@ mod tests {
     fn embed_flags_per_kind_and_trim() {
         for kind in DownloadKind::ALL {
             let req = request(kind);
-            assert!(req.embed_args(true).is_empty(), "off by default: {kind:?}");
+            assert_eq!(
+                req.embed_args(true),
+                [
+                    "--no-embed-metadata",
+                    "--no-embed-chapters",
+                    "--no-embed-thumbnail"
+                ],
+                "off by default, explicitly: {kind:?}"
+            );
             let mut on = req.clone();
             on.embed = true;
             let joined = strings(&on.ytdlp_args(&tools())).join(" ");
@@ -501,6 +518,7 @@ mod tests {
             let without_cover = on.embed_args(false);
             assert!(without_cover.contains(&"--embed-metadata"), "{kind:?}");
             assert!(!without_cover.contains(&"--embed-thumbnail"), "{kind:?}");
+            assert!(without_cover.contains(&"--no-embed-thumbnail"), "{kind:?}");
             let args = on.embed_args(true);
             assert!(args.contains(&"--no-embed-chapters"), "{kind:?}");
             assert!(!args.contains(&"--embed-chapters"), "{kind:?}");
