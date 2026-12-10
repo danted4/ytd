@@ -417,27 +417,59 @@ fn status_for(line: &Line, started: bool) -> Option<&'static str> {
     }
 }
 
-/// yt-dlp's names for the steps `--embed-*` and `--convert-thumbnails` add
-/// (it drops the "FFmpeg" prefix).
+/// The steps that write the cover and tags into the finished file, as yt-dlp
+/// names them (without the "FFmpeg" prefix).
 fn is_embed_step(name: &str) -> bool {
-    matches!(name, "EmbedThumbnail" | "Metadata" | "ThumbnailsConvertor")
+    matches!(name, "EmbedThumbnail" | "Metadata")
 }
 
-/// yt-dlp failed while adding the cover or tags: the media itself is
-/// complete in the job's partial folder.
+/// What a retry leaves out after an embed step failed.
+/// Ordered: `Everything` includes `Cover`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Dropped {
+    Cover,
+    Everything,
+}
+
+impl Dropped {
+    /// The step that was running when yt-dlp failed. `ThumbnailsConvertor`
+    /// (from `--convert-thumbnails`) runs before the transfer, so it only
+    /// counts while it is still running, not for a later failure.
+    fn after(step: &str) -> Option<Self> {
+        match step {
+            "EmbedThumbnail" | "ThumbnailsConvertor" => Some(Self::Cover),
+            "Metadata" => Some(Self::Everything),
+            _ => None,
+        }
+    }
+
+    fn note(self) -> &'static str {
+        match self {
+            Self::Cover => SAVED_WITHOUT_COVER,
+            Self::Everything => SAVED_BARE,
+        }
+    }
+}
+
+/// yt-dlp failed inside an embed step.
 #[derive(Debug)]
-struct EmbedFailed(String);
+struct EmbedFailed {
+    message: String,
+    dropped: Dropped,
+}
 
 impl std::fmt::Display for EmbedFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
 impl std::error::Error for EmbedFailed {}
 
-/// Shown with a job whose cover or tags could not be added.
+/// Shown with a job whose cover could not be added.
 pub const SAVED_WITHOUT_COVER: &str = "saved without cover";
+/// Shown with a job whose tags could not be added (the cover goes too).
+pub const SAVED_BARE: &str = "saved without cover, tags or chapters";
 
 /// Byte counts per stream (a merge downloads video, then audio).
 #[derive(Default)]
@@ -493,25 +525,51 @@ pub async fn download(
     request: &DownloadRequest,
     progress: &ProgressHandle,
 ) -> Result<PathBuf> {
+    let mut dropped = None;
+    let file = download_checked(tools, request, progress, &mut dropped).await?;
+    // Only once the file is final: a trim check can still reject it.
+    if let Some(dropped) = dropped {
+        progress.set_note(dropped.note());
+    }
+    Ok(file)
+}
+
+/// [`download`] without the closing note; `dropped` says what an embed retry
+/// left out.
+async fn download_checked(
+    tools: &ToolPaths,
+    request: &DownloadRequest,
+    progress: &ProgressHandle,
+    dropped: &mut Option<Dropped>,
+) -> Result<PathBuf> {
     let mut request = request.clone();
     let request = &mut request;
+    let mut cover = true;
     for attempt in 0..2 {
         if attempt > 0 {
             progress.set_status(STARTING);
             progress.set_position(0);
             progress.set_length(0);
         }
-        let file = match download_once(tools, request, progress).await {
-            // The file is complete without its cover or tags: run once more
-            // without them, which finds the media already there.
-            Err(error) if error.is::<EmbedFailed>() => {
-                request.embed = false;
-                progress.restart_bar();
-                let file = download_once(tools, request, progress).await?;
-                progress.set_note(SAVED_WITHOUT_COVER);
-                file
+        let file = loop {
+            match download_once(tools, request, progress, cover).await {
+                Ok(file) => break file,
+                // Run again without what failed. When the media is already
+                // complete in the job's folder yt-dlp prints no progress, so
+                // the sizes shown so far are kept.
+                Err(error) if *dropped != Some(Dropped::Everything) => {
+                    let Some(failed) = error.downcast_ref::<EmbedFailed>() else {
+                        return Err(error);
+                    };
+                    match failed.dropped {
+                        Dropped::Cover => cover = false,
+                        Dropped::Everything => request.embed = false,
+                    }
+                    *dropped = Some(dropped.map_or(failed.dropped, |d| d.max(failed.dropped)));
+                    progress.set_status(STARTING);
+                }
+                Err(error) => return Err(error),
             }
-            other => other?,
         };
         if !request.trim().is_set() {
             return Ok(file);
@@ -690,6 +748,7 @@ async fn download_once(
     tools: &ToolPaths,
     request: &DownloadRequest,
     progress: &ProgressHandle,
+    cover: bool,
 ) -> Result<PathBuf> {
     if tokio::fs::metadata(&request.dir)
         .await
@@ -703,7 +762,7 @@ async fn download_once(
     tokio::fs::create_dir_all(&request.dir)
         .await
         .with_context(|| format!("failed to create {}", request.dir.display()))?;
-    let mut child = command(tools, request.ytdlp_args(tools))
+    let mut child = command(tools, request.ytdlp_args_with(tools, cover))
         .spawn()
         .with_context(|| format!("failed to run {}", tools.ytdlp.display()))?;
     let stdout = child.stdout.take().context("no stdout")?;
@@ -811,18 +870,19 @@ async fn download_once(
                 progress.set_rate(speed, eta);
             }
             Line::File(path) => file = Some(path),
-            Line::Postprocess {
-                started: true,
-                name,
-            } => last_step = Some(name),
-            Line::Start | Line::Postprocess { .. } | Line::Other => {}
+            Line::Postprocess { started, name } => last_step = started.then_some(name),
+            Line::Start | Line::Other => {}
         }
     }
     let status = child.wait().await.context("yt-dlp did not exit")?;
     if !status.success() {
         let message = error_line(&stderr);
-        if request.embed && last_step.as_deref().is_some_and(is_embed_step) {
-            bail!(EmbedFailed(message));
+        if let Some(dropped) = last_step
+            .as_deref()
+            .and_then(Dropped::after)
+            .filter(|_| request.embed)
+        {
+            bail!(EmbedFailed { message, dropped });
         }
         bail!("{message}");
     }
@@ -1232,11 +1292,15 @@ mod tests {
         assert_eq!(snapshot.status(), MERGING, "stderr postprocess line seen");
     }
 
-    /// A fake yt-dlp that fails in EmbedThumbnail whenever it is asked to
-    /// embed, and succeeds without it: the job ends done, without a cover.
+    /// A fake yt-dlp in the shape of yt-dlp 2026.12.06's real output:
+    /// ThumbnailsConvertor runs before the transfer, the embed steps after
+    /// it. `fail_on` makes the run fail inside that step when its flag is
+    /// passed; a run that finds the media already there prints no progress.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_failed_embed_saves_the_file_without_cover() {
+    fn embed_fake(
+        fail_on: &str,
+        fail_flag: &str,
+    ) -> (tempfile::TempDir, ToolPaths, DownloadRequest) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().display();
         let script = dir.path().join("yt-dlp");
@@ -1244,12 +1308,14 @@ mod tests {
             &script,
             &format!(
                 "#!/bin/sh\n\
-                 echo run >> '{root}/runs'\n\
+                 echo \"$*\" >> '{root}/runs'\n\
                  echo '[ytd-start] 18'\n\
-                 echo '[ytd] 100 100 NA 50 0 18'\n\
-                 for a; do if [ \"$a\" = --embed-thumbnail ]; then\n\
-                 echo '[ytd-pp] started EmbedThumbnail' >&2\n\
-                 echo 'ERROR: Postprocessing: bad thumbnail' >&2; exit 1; fi; done\n\
+                 echo '[ytd-pp] started ThumbnailsConvertor' >&2\n\
+                 echo '[ytd-pp] finished ThumbnailsConvertor' >&2\n\
+                 if [ ! -e '{root}/have' ]; then echo '[ytd] 100 100 NA 50 0 18'; touch '{root}/have'; fi\n\
+                 for a; do if [ \"$a\" = '{fail_flag}' ]; then\n\
+                 [ '{fail_on}' = - ] || echo '[ytd-pp] started {fail_on}' >&2\n\
+                 echo 'ERROR: Postprocessing: it broke' >&2; exit 1; fi; done\n\
                  echo '[ytd-file] /tmp/out.mp4'\n"
             ),
         );
@@ -1259,7 +1325,7 @@ mod tests {
             deno: None,
             cookies: None,
         };
-        let mut request = DownloadRequest {
+        let request = DownloadRequest {
             url: "https://example.com/v".into(),
             title: "clip".into(),
             kind: DownloadKind::Merged,
@@ -1272,43 +1338,94 @@ mod tests {
             expected_size: 0,
             embed: true,
         };
+        (dir, tools, request)
+    }
+
+    #[cfg(unix)]
+    fn runs(dir: &tempfile::TempDir) -> Vec<String> {
+        std::fs::read_to_string(dir.path().join("runs"))
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// A failed cover: run again without it, keeping tags and chapters and
+    /// the sizes shown, and end "saved without cover".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_cover_saves_the_file_without_it() {
+        let (dir, tools, request) = embed_fake("EmbedThumbnail", "--embed-thumbnail");
         let snapshot = std::sync::Arc::new(crate::progress::JobSnapshot::default());
         let progress = ProgressHandle::Gui(std::sync::Arc::clone(&snapshot));
         let file = download(&tools, &request, &progress).await.unwrap();
         assert_eq!(file, PathBuf::from("/tmp/out.mp4"));
         assert_eq!(snapshot.note().as_deref(), Some(SAVED_WITHOUT_COVER));
-        let runs = std::fs::read_to_string(dir.path().join("runs")).unwrap();
-        assert_eq!(runs.lines().count(), 2);
-
-        // Any other failure still fails the job, and a job that never
-        // asked for embedding is not retried.
-        request.embed = false;
-        let other = dir.path().join("yt-dlp-fail");
-        write_script(
-            &other,
-            "#!/bin/sh\n\
-             echo '[ytd-pp] started EmbedThumbnail' >&2\n\
-             echo 'ERROR: boom' >&2; exit 1\n",
+        assert_eq!(
+            snapshot.total.load(std::sync::atomic::Ordering::Relaxed),
+            100
         );
-        let tools = ToolPaths {
-            ytdlp: other,
-            ..tools
-        };
+        let runs = runs(&dir);
+        assert_eq!(runs.len(), 2);
+        assert!(!runs[1].contains("--embed-thumbnail"), "{}", runs[1]);
+        assert!(runs[1].contains("--embed-metadata"), "{}", runs[1]);
+    }
+
+    /// Failed tags: run again with nothing embedded.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_tags_save_the_file_bare() {
+        let (dir, tools, request) = embed_fake("Metadata", "--embed-metadata");
+        let snapshot = std::sync::Arc::new(crate::progress::JobSnapshot::default());
+        let progress = ProgressHandle::Gui(std::sync::Arc::clone(&snapshot));
+        download(&tools, &request, &progress).await.unwrap();
+        assert_eq!(snapshot.note().as_deref(), Some(SAVED_BARE));
+        let runs = runs(&dir);
+        assert_eq!(runs.len(), 2);
+        assert!(!runs[1].contains("--embed-"), "{}", runs[1]);
+    }
+
+    /// A failure after ThumbnailsConvertor has finished, with no step
+    /// running (a dropped connection during the transfer), is a plain
+    /// failure, not an embed one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failure_after_a_finished_embed_step_is_not_retried() {
+        let (dir, tools, request) = embed_fake("-", "--embed-thumbnail");
         let error = download(&tools, &request, &ProgressHandle::Hidden)
             .await
             .unwrap_err();
-        assert!(format!("{error:#}").contains("boom"), "{error:#}");
+        assert!(format!("{error:#}").contains("it broke"), "{error:#}");
+        assert_eq!(runs(&dir).len(), 1);
+    }
+
+    /// A job queued without embedding is never retried.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_job_without_embedding_is_not_retried() {
+        let (dir, tools, mut request) = embed_fake("EmbedThumbnail", "--newline");
+        request.embed = false;
+        download(&tools, &request, &ProgressHandle::Hidden)
+            .await
+            .unwrap_err();
+        assert_eq!(runs(&dir).len(), 1);
     }
 
     #[test]
     fn embed_steps_show_as_embedding() {
-        for name in ["EmbedThumbnail", "Metadata", "ThumbnailsConvertor"] {
+        for name in ["EmbedThumbnail", "Metadata"] {
             let line = Line::Postprocess {
                 started: true,
                 name: name.into(),
             };
             assert_eq!(status_for(&line, true), Some(EMBEDDING), "{name}");
         }
+        // Runs before the transfer: must not hide "downloading".
+        let convert = Line::Postprocess {
+            started: true,
+            name: "ThumbnailsConvertor".into(),
+        };
+        assert_eq!(status_for(&convert, true), None);
     }
 
     #[test]

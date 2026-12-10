@@ -402,15 +402,25 @@ fn format_combo(
     });
 }
 
-/// Inside the URL box, at its right end: clear it. `field` is the whole
-/// box, border included; the × sits 8 px inside its right edge.
 /// The first http(s) link in pasted text, without punctuation around it.
+/// A closing bracket stays when the link opens one itself
+/// (`…/Big_Buck_Bunny_(film)`).
 fn first_link(text: &str) -> Option<String> {
     text.split_whitespace()
         .map(|token| {
-            token
-                .trim_start_matches(['<', '(', '[', '"', '\''])
-                .trim_end_matches(['>', ')', ']', '"', '\'', '.', ',', ';', '!', '?'])
+            let mut token = token.trim_start_matches(['<', '(', '[', '"', '\'']);
+            loop {
+                token = token.trim_end_matches(['"', '\'', '.', ',', ';', '!', '?']);
+                let unbalanced = |open: char, close: char| {
+                    token.ends_with(close)
+                        && token.matches(open).count() < token.matches(close).count()
+                };
+                if unbalanced('(', ')') || unbalanced('[', ']') || unbalanced('<', '>') {
+                    token = &token[..token.len() - 1];
+                } else {
+                    break token;
+                }
+            }
         })
         .find(|token| {
             let lower = token.to_ascii_lowercase();
@@ -463,6 +473,8 @@ fn paste_glyph(ui: &mut egui::Ui, palette: Theme, field: egui::Rect) -> egui::Re
     click_cursor(response).on_hover_text("paste link")
 }
 
+/// Inside the URL box, at its right end: clear it. `field` is the whole
+/// box, border included; the × sits 8 px inside its right edge.
 fn clear_glyph(ui: &mut egui::Ui, palette: Theme, field: egui::Rect) -> egui::Response {
     const ARM: f32 = 4.0;
     let center = egui::pos2(field.right() - 8.0 - ARM, field.center().y);
@@ -656,37 +668,36 @@ impl GuiApp {
     }
 
     /// The paste glyph's answer: the first link in the clipboard fills the
-    /// box and is fetched. Overwrites rather than appends, because a focused
-    /// link box also inserts the same Paste event.
+    /// box and is fetched once the tools are ready. Overwrites rather than
+    /// appends, because a focused link box also inserts the same Paste event.
+    /// Text without a link is left as it is: it may be the user's own paste.
     fn take_paste(&mut self, ctx: &egui::Context) {
         let Some(asked) = self.paste_pending else {
             return;
         };
+        if asked.elapsed() > PASTE_WAIT {
+            self.paste_pending = None;
+            self.toast("no link in the clipboard");
+            return;
+        }
         let pasted = ctx.input(|input| {
             input.events.iter().find_map(|event| match event {
                 egui::Event::Paste(text) => Some(text.clone()),
                 _ => None,
             })
         });
-        match pasted {
-            None if asked.elapsed() < PASTE_WAIT => ctx.request_repaint(),
-            None => {
-                self.paste_pending = None;
-                self.toast("no link in the clipboard");
-            }
-            Some(text) => {
-                self.paste_pending = None;
-                match first_link(&text) {
-                    Some(link) => {
-                        self.url = link.clone();
-                        self.start_fetch(link);
-                    }
-                    None => {
-                        self.url.clear();
-                        self.toast("no link in the clipboard");
-                    }
-                }
-            }
+        let Some(text) = pasted else {
+            ctx.request_repaint();
+            return;
+        };
+        self.paste_pending = None;
+        let Some(link) = first_link(&text) else {
+            self.toast("no link in the clipboard");
+            return;
+        };
+        self.url = link.clone();
+        if matches!(self.tools_state, ToolsState::Ready) {
+            self.start_fetch(link);
         }
     }
 
@@ -697,6 +708,7 @@ impl GuiApp {
     /// stays.
     fn clear_input(&mut self) {
         self.url.clear();
+        self.paste_pending = None;
         self.fetch_seq += 1;
         self.fetch = Fetch::Idle;
         self.cookie_retry = None;
@@ -826,6 +838,14 @@ mod tests {
         assert_eq!(
             first_link("HTTP://Example.com/x.").as_deref(),
             Some("HTTP://Example.com/x")
+        );
+        assert_eq!(
+            first_link("(see https://en.wikipedia.org/wiki/Big_Buck_Bunny_(film)).").as_deref(),
+            Some("https://en.wikipedia.org/wiki/Big_Buck_Bunny_(film)")
+        );
+        assert_eq!(
+            first_link("[https://example.com/a]").as_deref(),
+            Some("https://example.com/a")
         );
         assert_eq!(first_link("no link here"), None);
         assert_eq!(first_link("ftp://example.com/file"), None);

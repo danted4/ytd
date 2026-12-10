@@ -161,7 +161,7 @@ impl DownloadRequest {
     /// to put one in webm. A trim gets no chapters, because the full video's
     /// chapter times are wrong in a clip, and `--embed-metadata` would add
     /// them on its own.
-    pub fn embed_args(&self) -> Vec<&'static str> {
+    pub fn embed_args(&self, cover: bool) -> Vec<&'static str> {
         if !self.embed {
             return Vec::new();
         }
@@ -171,7 +171,7 @@ impl DownloadRequest {
         } else {
             "--embed-chapters"
         });
-        if matches!(self.kind, DownloadKind::Merged | DownloadKind::Audio) {
+        if cover && matches!(self.kind, DownloadKind::Merged | DownloadKind::Audio) {
             args.extend(["--embed-thumbnail", "--convert-thumbnails", "jpg"]);
         }
         args
@@ -179,6 +179,12 @@ impl DownloadRequest {
 
     /// Every yt-dlp argument for this download, URL last.
     pub fn ytdlp_args(&self, tools: &ToolPaths) -> Vec<OsString> {
+        self.ytdlp_args_with(tools, true)
+    }
+
+    /// [`Self::ytdlp_args`], leaving out the cover when `cover` is false
+    /// (a retry after the cover could not be added).
+    pub fn ytdlp_args_with(&self, tools: &ToolPaths, cover: bool) -> Vec<OsString> {
         let mut args: Vec<OsString> = common_args(tools, &self.url);
         let mut home = OsString::from("home:");
         home.push(self.dir.as_os_str());
@@ -230,7 +236,7 @@ impl DownloadRequest {
             args.push("--downloader-args".into());
             args.push(trim_reconnect(tools).into());
         }
-        args.extend(self.embed_args().into_iter().map(OsString::from));
+        args.extend(self.embed_args(cover).into_iter().map(OsString::from));
         // `-o` must stay relative: an absolute template makes yt-dlp ignore
         // both paths and write the partial files next to the final one.
         args.push("-P".into());
@@ -476,7 +482,7 @@ mod tests {
     fn embed_flags_per_kind_and_trim() {
         for kind in DownloadKind::ALL {
             let req = request(kind);
-            assert!(req.embed_args().is_empty(), "off by default: {kind:?}");
+            assert!(req.embed_args(true).is_empty(), "off by default: {kind:?}");
             let mut on = req.clone();
             on.embed = true;
             let joined = strings(&on.ytdlp_args(&tools())).join(" ");
@@ -492,7 +498,10 @@ mod tests {
             );
             on.trim_start = Some(3.0);
             on.trim_end = Some(10.0);
-            let args = on.embed_args();
+            let without_cover = on.embed_args(false);
+            assert!(without_cover.contains(&"--embed-metadata"), "{kind:?}");
+            assert!(!without_cover.contains(&"--embed-thumbnail"), "{kind:?}");
+            let args = on.embed_args(true);
             assert!(args.contains(&"--no-embed-chapters"), "{kind:?}");
             assert!(!args.contains(&"--embed-chapters"), "{kind:?}");
         }

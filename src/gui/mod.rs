@@ -276,6 +276,7 @@ impl GuiApp {
     }
 
     fn open_settings(&mut self) {
+        self.paste_pending = None;
         self.show_settings = true;
         self.tool_rows = None;
     }

@@ -317,6 +317,16 @@ fn cli_spinner_style() -> ProgressStyle {
         })
 }
 
+fn cli_done_style() -> ProgressStyle {
+    ProgressStyle::with_template("  {msg:>11} {have}")
+        .unwrap_or_else(|_| ProgressStyle::default_spinner())
+        .with_key("have", |state: &ProgressState, w: &mut dyn fmt::Write| {
+            if state.pos() > 0 {
+                let _ = w.write_str(&format_size(state.pos()));
+            }
+        })
+}
+
 const SPINNER_TICK: std::time::Duration = std::time::Duration::from_millis(120);
 
 /// Switches a CLI bar between the spinner (no size) and the bar (size known).
@@ -441,7 +451,15 @@ impl ProgressHandle {
 
     pub fn finish(&self) {
         match self {
-            Self::Cli(bar, _) => bar.finish(),
+            Self::Cli(bar, _) => {
+                // A size that never came (a trim): no frozen spinner frame.
+                if bar.length().is_none() {
+                    bar.disable_steady_tick();
+                    bar.set_style(cli_done_style());
+                    bar.set_message(DONE);
+                }
+                bar.finish();
+            }
             Self::Gui(snapshot) => snapshot.mark_finished(),
             Self::Hidden => {}
         }
