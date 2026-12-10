@@ -170,6 +170,8 @@ impl DownloadRequest {
                 "--no-embed-metadata",
                 "--no-embed-chapters",
                 "--no-embed-thumbnail",
+                "--convert-thumbnails",
+                "none",
             ];
         }
         let mut args = vec!["--embed-metadata"];
@@ -181,7 +183,7 @@ impl DownloadRequest {
         if cover && matches!(self.kind, DownloadKind::Merged | DownloadKind::Audio) {
             args.extend(["--embed-thumbnail", "--convert-thumbnails", "jpg"]);
         } else {
-            args.push("--no-embed-thumbnail");
+            args.extend(["--no-embed-thumbnail", "--convert-thumbnails", "none"]);
         }
         args
     }
@@ -496,7 +498,9 @@ mod tests {
                 [
                     "--no-embed-metadata",
                     "--no-embed-chapters",
-                    "--no-embed-thumbnail"
+                    "--no-embed-thumbnail",
+                    "--convert-thumbnails",
+                    "none"
                 ],
                 "off by default, explicitly: {kind:?}"
             );
