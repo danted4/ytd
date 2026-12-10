@@ -26,7 +26,7 @@ Always pass `--all-features` to clippy and tests so the GUI module compiles, the
 | `src/progress.rs` | `JobSnapshot`, `ProgressHandle`, the pause and stop errors, and formatters |
 | `src/jobs.rs`, `src/config.rs` | `jobs.json` and `config.json`, written with `fsutil::atomic_write` |
 | `src/update.rs` | app self-update for the auto-update toggle |
-| `src/gui.rs` | egui front. Reads snapshots only and never blocks on I/O |
+| `src/gui/` | egui front. Reads snapshots only and never blocks on I/O. `mod.rs` holds `GuiApp`, its frame loop, the header, footer, toasts and restart; `worker.rs` the worker thread; `theme.rs` palettes and glass surfaces; `draft.rs` the link box, folder row and preview card; `queue.rs` the job list and search; `settings.rs` the settings page; `widgets.rs` shared painted widgets |
 | `src/main.rs` | clap CLI |
 | `.github/workflows/` | `ci.yml` (fmt, clippy, tests on 3 OSes) and `release.yml` (tag `v*.*.*` builds the assets and `SHA256SUMS`) |
 
